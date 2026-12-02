@@ -8,10 +8,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.with
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,13 +43,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -66,7 +60,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -74,7 +67,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,12 +83,15 @@ fun EdgeAddressBar(
     onDownload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val surfaceColor = MaterialTheme.colorScheme.surfaceVariant
+    val isDark = MaterialTheme.colorScheme.surface == Color(0xFF29292E)
+    val glassTint = if (isDark) Glass.DarkTint else Glass.LightTint
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val primary = MaterialTheme.colorScheme.primary
 
     val displayText = url.removePrefix("https://").removePrefix("http://").take(48).ifBlank { "搜索或输入网址" }
+    val addressShape = RoundedCornerShape(26.dp)
+    val pressSource = remember { MutableInteractionSource() }
 
     Row(
         modifier = modifier
@@ -104,15 +99,15 @@ fun EdgeAddressBar(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 地址胶囊
+        // 地址胶囊（液态玻璃）
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(surfaceColor)
+                .height(50.dp)
+                .then(Glass.panel(tint = glassTint, shape = addressShape, elevation = 12.dp,
+                    pressScale = 0.98f, interactionSource = pressSource))
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = pressSource,
                     indication = null,
                     onClick = onClick
                 )
@@ -183,16 +178,19 @@ fun EdgeBottomNav(
     onMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.surface == Color(0xFF29292E)
+    val glassTint = if (isDark) Glass.DarkTint else Glass.LightTint
     val onSurface = MaterialTheme.colorScheme.onSurface
     val disabled = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-    val primary = MaterialTheme.colorScheme.primary
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
             .navigationBarsPadding()
             .height(56.dp)
-            .padding(horizontal = 16.dp),
+            .then(Glass.panel(tint = glassTint, shape = RoundedCornerShape(28.dp), elevation = 12.dp))
+            .padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -232,10 +230,7 @@ fun NewTabPage(
     onOpenHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
-    val surface = MaterialTheme.colorScheme.surface
-    val primary = MaterialTheme.colorScheme.primary
 
     Box(modifier = modifier.fillMaxSize()) {
         // 渐变背景（模拟 Edge 壁纸）
@@ -277,9 +272,8 @@ fun NewTabPage(
                 Spacer(Modifier.width(10.dp))
                 Row(
                     Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .then(Glass.panel(tint = Glass.DarkTint, shape = RoundedCornerShape(18.dp), elevation = 6.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("☀", color = Color(0xFFFFD580), fontSize = 16.sp)
@@ -305,20 +299,20 @@ fun NewTabPage(
 
             Spacer(Modifier.height(28.dp))
 
-            // Copilot 风格提示卡片
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-                )
+            // Copilot 风格提示卡片（液态玻璃）
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(Glass.panel(tint = Glass.DarkTint, shape = RoundedCornerShape(20.dp), elevation = 14.dp))
+                    .padding(16.dp)
             ) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("墨鱼浏览器", color = onSurfaceVariant, fontSize = 12.sp)
+                        Text("墨鱼浏览器", color = Color(0xFFCFD6E6), fontSize = 12.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "播放视频时自动嗅探资源，一键多线程下载",
-                            color = onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -337,14 +331,15 @@ fun NewTabPage(
 
             Spacer(Modifier.weight(0.55f))
 
-            // 底部搜索框
+            // 底部搜索框（液态玻璃）
+            val searchPress = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(25.dp))
-                    .background(surface.copy(alpha = 0.95f))
-                    .clickable { onSearch("") }
+                    .height(52.dp)
+                    .then(Glass.panel(tint = Glass.LightTint, shape = RoundedCornerShape(26.dp), elevation = 16.dp,
+                        pressScale = 0.98f, interactionSource = searchPress))
+                    .clickable(interactionSource = searchPress, indication = null) { onSearch("") }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

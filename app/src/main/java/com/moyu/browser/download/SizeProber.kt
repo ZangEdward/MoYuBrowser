@@ -22,6 +22,13 @@ object SizeProber {
 
     fun probe(resource: MediaResource) {
         if (resource.sizeBytes >= 0) return
+        // 探测前再查一次：JS Hook 的 XHR/fetch load 可能已经拿到了 Content-Length，
+        // 避免发起多余请求，更重要的是避免探测结果把已写入的正确大小覆盖掉。
+        val cached = RequestHeaderStore.sizeFor(resource.url)
+        if (cached > 0) {
+            BrowserState.updateResourceSize(resource.url, cached)
+            return
+        }
         synchronized(inFlight) {
             if (!inFlight.add(resource.url)) return
         }
@@ -33,7 +40,11 @@ object SizeProber {
                 if (size <= 0) size = probeOnce(resource, "GET")
             } catch (_: Exception) {
             } finally {
-                BrowserState.updateResourceSize(resource.url, size)
+                // 只有拿到有效大小才写回；-1 表示探测失败，此时保留状态里的原值
+                // （可能 JS 已写入准确值），不能把 "探测中" 永久留在列表里。
+                val latest = RequestHeaderStore.sizeFor(resource.url)
+                val finalSize = if (size > 0) size else latest
+                if (finalSize > 0) BrowserState.updateResourceSize(resource.url, finalSize)
                 synchronized(inFlight) { inFlight.remove(resource.url) }
             }
         }
