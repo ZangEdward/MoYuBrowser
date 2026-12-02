@@ -7,41 +7,26 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -57,26 +42,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.moyu.browser.browser.BrowserController
-import com.moyu.browser.browser.BrowserView
+import com.moyu.browser.browser.TabManager
+import com.moyu.browser.browser.TabsHost
 import com.moyu.browser.download.DownloadEngine
 import com.moyu.browser.download.DownloadSettings
+import com.moyu.browser.download.DownloadStorage
 import com.moyu.browser.model.DownloadTask
-import com.moyu.browser.model.MediaResource
 import com.moyu.browser.state.BrowserState
 import com.moyu.browser.ui.theme.MoYuBrowserTheme
-import com.moyu.browser.ui.theme.errorColor
-import com.moyu.browser.ui.theme.successColor
-import com.moyu.browser.util.FileUtils
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DownloadEngine.init(this)
+        TabManager.init(this)
         setContent {
             MoYuBrowserTheme {
                 BrowserScreen()
@@ -89,20 +71,21 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BrowserScreen() {
     val context = LocalContext.current
-    val controller = remember { BrowserController() }
 
     val url by BrowserState.url.collectAsState()
-    val title by BrowserState.title.collectAsState()
     val loading by BrowserState.loading.collectAsState()
     val progress by BrowserState.progress.collectAsState()
     val canBack by BrowserState.canGoBack.collectAsState()
     val canForward by BrowserState.canGoForward.collectAsState()
     val desktopMode by BrowserState.desktopMode.collectAsState()
     val showHome by BrowserState.showHome.collectAsState()
-    val userNavigated by BrowserState.userNavigated.collectAsState()
     val resources by BrowserState.resources.collectAsState()
     val tasks by BrowserState.tasks.collectAsState()
     val message by BrowserState.message.collectAsState()
+
+    // SnapshotStateList，读写都会触发重组
+    val tabs = TabManager.tabs
+    val activeId = TabManager.activeId
 
     var showAddressInput by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -111,6 +94,7 @@ private fun BrowserScreen() {
     var showAbout by remember { mutableStateOf(false) }
     var showThreadDialog by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -119,21 +103,19 @@ private fun BrowserScreen() {
             BrowserState.postMessage("")
         }
     }
-    LaunchedEffect(Unit) {
-        controller.load(url, userInitiated = false)
-    }
 
     val resourceSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val taskSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tabsSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // 返回键分层处理：关浮层 → 关菜单 → 回到网页 → 网页历史后退 → 退到后台
-    // 弹窗/底部弹层打开时禁用本处理器，交给它们自己的返回逻辑关闭。
+    // 返回键分层：关浮层 → 关菜单 → 回到网页 → 网页历史后退 → 关闭空标签 → 退到后台
     fun handleBack() {
         when {
             showAddressInput -> showAddressInput = false
             menuExpanded -> menuExpanded = false
-            showHome && userNavigated -> BrowserState.setShowHome(false)
-            canBack -> controller.goBack()
+            showHome && url.isNotBlank() -> TabManager.setActiveHome(false)
+            canBack -> TabManager.goBack()
+            showHome && tabs.size > 1 -> TabManager.close(activeId)
             else -> (context as? Activity)?.moveTaskToBack(true)
         }
     }
@@ -142,26 +124,31 @@ private fun BrowserScreen() {
     ) { handleBack() }
 
     Box(Modifier.fillMaxSize()) {
-        // WebView 常驻底层，避免切换新标签页时销毁重建、丢失历史
-        BrowserView(controller, Modifier.fillMaxSize())
+        // 所有标签的 WebView 容器（只显示当前标签）
+        TabsHost(Modifier.fillMaxSize())
 
-        // 新标签页覆盖层（带 Edge 风格淡入淡出 + 滑动动画）
+        // 起始页覆盖层
         androidx.compose.animation.AnimatedVisibility(
             visible = showHome,
-            enter = fadeIn(tween(260)) + slideInVertically { -it / 20 },
-            exit = fadeOut(tween(180)) + slideOutVertically { -it / 20 }
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
         ) {
-            NewTabPage(
-                onSearch = { text ->
-                    if (text.isBlank()) showAddressInput = true
-                    else navigate(controller, text)
+            StartPage(
+                resourceCount = resources.size,
+                onSearch = { showAddressInput = true },
+                onOpenHome = { TabManager.setActiveHome(true) },
+                onOpenResources = {
+                    if (resources.isNotEmpty()) showResources = true
+                    else BrowserState.postMessage("暂未嗅探到资源，先打开页面播放视频")
                 },
-                onOpenHome = { BrowserState.setShowHome(true) }
+                onOpenSite = { site -> navigate(site) }
             )
         }
 
-        // 顶部细进度条
-        EdgeProgressBar(progress = progress, visible = loading && !showHome)
+        // 顶部进度条
+        Box(Modifier.statusBarsPadding()) {
+            ProgressLine(progress = progress, visible = loading && !showHome)
+        }
 
         // 底部地址栏 + 导航栏
         Column(
@@ -170,31 +157,29 @@ private fun BrowserScreen() {
                 .fillMaxWidth()
         ) {
             if (!showHome && !showAddressInput) {
-                EdgeAddressBar(
+                AddressBar(
                     url = url,
-                    title = title,
                     loading = loading,
                     resourceCount = resources.size,
                     onClick = { showAddressInput = true },
-                    onRefresh = { controller.reload() },
+                    onRefresh = { TabManager.reload() },
                     onDownload = {
                         if (resources.isNotEmpty()) showResources = true
                         else BrowserState.postMessage("暂未嗅探到媒体资源，播放视频或音频后再试")
                     }
                 )
             }
-            EdgeBottomNav(
-                canBack = canBack || (showHome && userNavigated),
+            BottomBar(
+                canBack = canBack || (showHome && url.isNotBlank()),
                 canForward = canForward,
-                tabCount = 1,
+                tabCount = tabs.size,
                 onBack = { handleBack() },
-                onForward = { controller.goForward() },
-                onNewTab = { BrowserState.setShowHome(true) },
+                onForward = { TabManager.goForward() },
+                onNewTab = { TabManager.newTab() },
                 onShowTabs = { showTabs = true },
                 onMenu = { menuExpanded = true }
             )
 
-            // 菜单（锚定在底部菜单按钮附近）
             Box(Modifier.align(Alignment.End)) {
                 DropdownMenu(
                     expanded = menuExpanded,
@@ -202,37 +187,49 @@ private fun BrowserScreen() {
                 ) {
                     DropdownMenuItem(
                         text = { Text("电脑访问模式：${if (desktopMode) "开" else "关"}") },
-                        leadingIcon = { if (desktopMode) androidx.compose.material3.Icon(Icons.Filled.Check, contentDescription = null) },
+                        leadingIcon = {
+                            if (desktopMode) Icon(Icons.Filled.Check, contentDescription = null)
+                        },
                         onClick = {
                             BrowserState.setDesktopMode(!desktopMode)
                             menuExpanded = false
                             BrowserState.postMessage(if (desktopMode) "已切换为移动模式" else "已切换为电脑模式")
-                            controller.reload()
+                            TabManager.reload()
                         }
                     )
-                    DropdownMenuItem(text = { Text("下载管理（${tasks.size}）") },
-                        onClick = { menuExpanded = false; showTasks = true })
-                    DropdownMenuItem(text = { Text("下载线程：${DownloadSettings.connections} 路") },
-                        onClick = { menuExpanded = false; showThreadDialog = true })
-                    DropdownMenuItem(text = { Text("清空嗅探记录") },
-                        onClick = { menuExpanded = false; BrowserState.clearResources() })
+                    DropdownMenuItem(
+                        text = { Text("标签页（${tabs.size}）") },
+                        onClick = { menuExpanded = false; showTabs = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("下载管理（${tasks.size}）") },
+                        onClick = { menuExpanded = false; showTasks = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("下载线程：${DownloadSettings.connections} 路") },
+                        onClick = { menuExpanded = false; showThreadDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("清空嗅探记录") },
+                        onClick = { menuExpanded = false; BrowserState.clearResources() }
+                    )
                     DropdownMenuItem(
                         text = { Text("关于") },
-                        leadingIcon = { androidx.compose.material3.Icon(Icons.Filled.Info, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                         onClick = { menuExpanded = false; showAbout = true }
                     )
                 }
             }
         }
 
-        // 地址输入界面（覆盖全屏）
+        // 地址输入（覆盖全屏，带剪切板识别与全选）
         if (showAddressInput) {
             AddressInput(
                 initialText = if (showHome) "" else url,
                 onDismiss = { showAddressInput = false },
                 onGo = { text ->
                     showAddressInput = false
-                    if (text.isNotBlank()) navigate(controller, text)
+                    if (text.isNotBlank()) navigate(text)
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -257,18 +254,44 @@ private fun BrowserScreen() {
 
     if (showTasks) {
         ModalBottomSheet(onDismissRequest = { showTasks = false }, sheetState = taskSheet) {
-            TaskSheet(tasks = tasks, onOpen = { task -> openFile(context, task) })
+            TaskSheet(
+                tasks = tasks,
+                onOpen = { task -> openFile(context, task) },
+                onShare = { task -> shareFile(context, task) },
+                onDelete = { task -> pendingDelete = task }
+            )
         }
     }
 
     if (showTabs) {
-        ModalBottomSheet(onDismissRequest = { showTabs = false }) {
+        ModalBottomSheet(onDismissRequest = { showTabs = false }, sheetState = tabsSheet) {
             TabsSheet(
-                currentTitle = title.ifBlank { url },
-                onNewTab = { showTabs = false; BrowserState.setShowHome(true) },
-                onCurrent = { showTabs = false; BrowserState.setShowHome(false) }
+                tabs = tabs,
+                activeId = activeId,
+                onSelect = { id -> TabManager.select(id); showTabs = false },
+                onClose = { id -> TabManager.close(id) },
+                onNewTab = { TabManager.newTab(); showTabs = false }
             )
         }
+    }
+
+    pendingDelete?.let { task ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除下载文件") },
+            text = { Text("将从设备上删除「${task.title}」及下载记录，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ok = DownloadStorage.delete(context, task)
+                    BrowserState.removeTask(task.id)
+                    pendingDelete = null
+                    BrowserState.postMessage(if (ok) "已删除文件" else "已移除记录，文件可能已被手动删除")
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            }
+        )
     }
 
     if (showThreadDialog) {
@@ -277,9 +300,11 @@ private fun BrowserScreen() {
             title = { Text("下载线程数") },
             text = {
                 Column {
-                    Text("线程越多通常越快，但过多可能被源站限制。直链与 m3u8 分片均使用此设置。",
+                    Text(
+                        "线程越多通常越快，但过多可能被源站限制。直链与 m3u8 分片均使用此设置。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(Modifier.height(10.dp))
                     DownloadSettings.options.forEach { count ->
                         TextButton(
@@ -309,13 +334,12 @@ private fun BrowserScreen() {
             onDismissRequest = { showAbout = false },
             title = { Text("关于") },
             text = {
-                Column {
-                    Text("墨鱼浏览器 · v1.4", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Edge 风格界面，默认电脑访问模式，基于系统 Chromium 内核。")
-                    Text("播放视频或音频时自动嗅探资源，显示文件大小，可从地址栏下载；m3u8 会合并转封装为 MP4。")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("墨鱼浏览器 · v1.5", style = MaterialTheme.typography.titleMedium)
+                    Text("Material 3 界面，默认电脑访问模式，基于系统 Chromium 内核，支持多标签页。")
+                    Text("播放视频或音频时自动嗅探资源并显示文件大小，m3u8 合并转封装 MP4，B 站自动解析 DASH 音视频合并。")
                     Text("下载复用浏览器 Cookie 与请求头，支持多线程 Range 分片提速。")
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text("这是送给小苏的专用浏览器。")
                 }
             },
@@ -324,154 +348,42 @@ private fun BrowserScreen() {
     }
 }
 
-private fun navigate(controller: BrowserController, text: String) {
-    val target = BrowserController.normalizeUrl(text)
-    BrowserState.setShowHome(false)
-    controller.load(target)
-}
-
-@Composable
-private fun TabsSheet(currentTitle: String, onNewTab: () -> Unit, onCurrent: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("标签页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            onClick = onCurrent
-        ) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.material3.Icon(Icons.Filled.Download, contentDescription = null)
-                Spacer(Modifier.width(12.dp))
-                Text(currentTitle, maxLines = 1, modifier = Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(onClick = onNewTab, modifier = Modifier.fillMaxWidth()) { Text("＋ 新建标签页") }
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun ResourceSheet(
-    resources: List<MediaResource>,
-    onDownload: (MediaResource) -> Unit,
-    onClear: () -> Unit
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("嗅探到的资源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onClear) { Text("清空") }
-        }
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(resources, key = { it.id }) { item ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text(item.title.ifBlank { "未命名资源" }, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(item.kindLabel, style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                when {
-                                    item.sizeBytes > 0 -> FileUtils.humanSize(item.sizeBytes)
-                                    item.sizeBytes == 0L -> "大小未知"
-                                    else -> "探测大小中…"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(item.url, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                        Spacer(Modifier.height(10.dp))
-                        androidx.compose.material3.Button(onClick = { onDownload(item) }, modifier = Modifier.fillMaxWidth()) {
-                            androidx.compose.material3.Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("下载资源")
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-    }
-}
-
-@Composable
-private fun TaskSheet(tasks: List<DownloadTask>, onOpen: (DownloadTask) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("下载任务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        if (tasks.isEmpty()) {
-            Text("暂无下载任务", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(tasks, key = { it.id }) { task ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(task.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                            Spacer(Modifier.height(4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val color = when (task.status) {
-                                    DownloadTask.Status.DONE -> successColor()
-                                    DownloadTask.Status.FAILED -> errorColor()
-                                    else -> MaterialTheme.colorScheme.primary
-                                }
-                                Text(task.status.label, color = color, style = MaterialTheme.typography.labelLarge)
-                                Spacer(Modifier.weight(1f))
-                                if (task.status in listOf(DownloadTask.Status.DOWNLOADING, DownloadTask.Status.MERGING)) {
-                                    Text("${task.progress}%", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                            if (task.status in listOf(DownloadTask.Status.DOWNLOADING, DownloadTask.Status.MERGING)) {
-                                Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(progress = { task.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(task.detail, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                            if (task.status == DownloadTask.Status.DONE && task.outputPath != null) {
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedButton(onClick = { onOpen(task) }) { Text("打开文件") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-    }
+/** 在标签页里打开一个地址 */
+private fun navigate(text: String) {
+    TabManager.open(text)
 }
 
 private fun openFile(context: android.content.Context, task: DownloadTask) {
     try {
         val uri = task.outputUri?.let { Uri.parse(it) }
             ?: task.outputPath?.let { path ->
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+                val file = File(path)
+                if (!file.exists()) return
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
             ?: return
-        val mime = when (task.outputPath?.substringAfterLast('.', "")?.lowercase()) {
-            "mp3", "m4a", "aac", "wav" -> "audio/*"
-            else -> "video/*"
-        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(uri, DownloadStorage.mimeOf(task.outputPath ?: task.title))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     } catch (_: Exception) {
         BrowserState.postMessage("打开失败，请到下载目录手动查看")
+    }
+}
+
+private fun shareFile(context: android.content.Context, task: DownloadTask) {
+    try {
+        val intent = DownloadStorage.shareIntent(context, task)
+        if (intent == null) {
+            BrowserState.postMessage("找不到文件，可能已被删除")
+            return
+        }
+        context.startActivity(Intent.createChooser(intent, "分享到").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    } catch (_: Exception) {
+        BrowserState.postMessage("分享失败，请到下载目录手动操作")
     }
 }

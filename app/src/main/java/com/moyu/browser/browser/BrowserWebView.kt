@@ -1,15 +1,18 @@
 package com.moyu.browser.browser
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
-import android.util.AttributeSet
+import android.view.ViewGroup
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.moyu.browser.download.BiliResolver
@@ -22,12 +25,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/** 承载 WebView 并暴露给 UI 控制 */
+/** 承载单个标签的 WebView，并暴露给 UI 控制 */
 class BrowserController {
     var webView: WebView? = null
         private set
 
-    /** WebView 尚未创建时缓存待加载地址（新标签页切换场景） */
     private var pendingUrl: String? = null
 
     fun attach(view: WebView) {
@@ -38,24 +40,14 @@ class BrowserController {
         }
     }
 
-    fun load(url: String, userInitiated: Boolean = true) {
+    fun load(url: String) {
         val target = normalizeUrl(url)
-        if (webView != null) {
-            webView?.loadUrl(target)
-        } else {
-            pendingUrl = target
-        }
-        // 启动时的预加载不算用户导航，否则返回键在起始页就会误判"有网页可回"
-        if (userInitiated) BrowserState.setUserNavigated(true)
-        BrowserState.setUrl(target)
+        if (webView != null) webView?.loadUrl(target) else pendingUrl = target
     }
 
     fun reload() { webView?.reload() }
     fun goBack() { webView?.goBack() }
     fun goForward() { webView?.goForward() }
-
-    /** 是否还能在网页历史里后退（WebView 必须主线程访问，这里用状态值） */
-    fun canGoBack(): Boolean = BrowserState.canGoBack.value
 
     fun injectSniffer() {
         webView?.evaluateJavascript(MediaSniffer.script(), null)
@@ -113,15 +105,11 @@ private fun reportNetworkMedia(
     headers: Map<String, String> = emptyMap()
 ) {
     if (!looksLikeMedia(url)) return
-    // B 站 DASH 分片（.m4s / upgcxcode CDN）由 BiliResolver 统一解析并合并，
-    // 不把裸分片加入列表，否则会出现一堆无声的碎片；普通 mp4/m3u8 仍然照常上报。
+    // B 站 DASH 分片由 BiliResolver 统一解析合并，普通 mp4/m3u8 照常上报
     if (isBiliDashChunk(url)) return
     if (headers.isNotEmpty()) RequestHeaderStore.save(url, headers)
 
-    // CocoCut 从响应头直接读 Content-Length；安卓 WebView 没有对应回调，
-    // 改由 JS Hook 在 XHR/fetch 的 load 事件里写入，这里只做读取。
     val size = RequestHeaderStore.sizeFor(url)
-
     val title = BrowserState.title.value.ifBlank {
         pageUrl.substringAfterLast('/').take(80)
     }
@@ -139,24 +127,31 @@ private fun reportNetworkMedia(
     if (isNew && size <= 0) SizeProber.probe(resource)
 }
 
+/** 所有标签的 WebView 共享这个容器，只显示当前标签 */
 @Composable
-fun BrowserView(controller: BrowserController, modifier: Modifier = Modifier) {
+fun TabsHost(modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
-        factory = { context -> createWebView(context, controller) },
-        update = { view ->
-            val desired = if (BrowserState.desktopMode.value) DESKTOP_UA else null
-            if (desired != null && view.settings.userAgentString != desired) {
-                view.settings.userAgentString = desired
-                view.reload()
-            }
-        }
+        factory = { context -> FrameLayout(context).also { TabManager.attachContainer(it) } },
+        update = { /* 标签切换由 TabManager 直接控制可见性 */ }
     )
+    DisposableEffect(Unit) {
+        onDispose { TabManager.active?.webView?.stopLoading() }
+    }
 }
 
-private fun createWebView(context: Context, controller: BrowserController): WebView {
-    val webView = WebView(context.applicationContext)
+@SuppressLint("SetJavaScriptEnabled")
+private fun createWebView(
+    context: Context,
+    controller: BrowserController,
+    tab: Tab
+): WebView {
+    val webView = WebView(context)
     webView.setBackgroundColor(Color.WHITE)
+    webView.layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT
+    )
 
     webView.settings.apply {
         javaScriptEnabled = true
@@ -181,8 +176,8 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
                 val resource = MediaResource(
                     id = UUID.randomUUID().toString(),
                     url = url,
-                    title = title.ifBlank { BrowserState.title.value },
-                    pageUrl = pageUrl.ifBlank { BrowserState.url.value },
+                    title = title.ifBlank { tab.title },
+                    pageUrl = pageUrl.ifBlank { tab.rawUrl },
                     source = kind.ifBlank { "页面" },
                     headers = headers,
                     sizeBytes = RequestHeaderStore.sizeFor(url)
@@ -209,34 +204,37 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val url = request?.url?.toString() ?: return false
             if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
-                BrowserState.setUrl(url)
+                TabManager.onUrlChanged(tab, url)
+                tab.rawUrl = url
             }
             return false
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-            BrowserState.setLoading(true)
-            BrowserState.setProgress(0)
-            if (!url.isNullOrBlank()) BrowserState.setUrl(url)
+            TabManager.onPageStarted(tab)
+            TabManager.onUrlChanged(tab, url)
+            tab.rawUrl = url.orEmpty()
+            TabManager.onLoadingChanged(tab, true, 0)
             view?.let { controller.injectSniffer() }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
-            BrowserState.setLoading(false)
-            BrowserState.setProgress(100)
-            if (!url.isNullOrBlank()) BrowserState.setUrl(url)
+            TabManager.onUrlChanged(tab, url)
+            tab.rawUrl = url.orEmpty()
             view?.let {
-                BrowserState.setNavigation(it.canGoBack(), it.canGoForward())
+                TabManager.onHistoryChanged(tab, it.canGoBack(), it.canGoForward())
                 controller.injectSniffer()
             }
+            TabManager.onLoadingChanged(tab, false, 100)
             if (!url.isNullOrBlank()) resolveBiliIfNeeded(url)
             super.onPageFinished(view, url)
         }
 
         /** SPA 用 history.pushState 改地址不会触发 onPageFinished，这里同步前进/后退可用性 */
         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-            view?.let { BrowserState.setNavigation(it.canGoBack(), it.canGoForward()) }
-            if (!url.isNullOrBlank()) BrowserState.setUrl(url)
+            view?.let { TabManager.onHistoryChanged(tab, it.canGoBack(), it.canGoForward()) }
+            TabManager.onUrlChanged(tab, url)
+            tab.rawUrl = url.orEmpty()
             super.doUpdateVisitedHistory(view, url, isReload)
         }
 
@@ -246,36 +244,37 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
          * 注意：此回调运行在 Chromium 的 IO 线程（如 ThreadPoolForeg），
          * 绝不能调用任何 WebView 实例方法（view.url / view.settings 等），
          * 否则 WebView.checkThread() 会直接抛出 RuntimeException 导致闪退。
-         * 页面地址改用主线程维护的 BrowserState.url，且所有存储均为线程安全容器。
+         * 页面地址改用标签自己的 rawUrl（普通 volatile 字段）。
          */
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString()
             if (url != null && request != null) {
+                // 记录页面真实发出的请求头（含自定义鉴权头），供下载复刻。
+                // 不只记录媒体请求：m3u8 分片常是不带扩展名的地址，需要同域头兜底。
                 val captured = request.requestHeaders.mapValues { it.value.orEmpty() }
                 RequestHeaderStore.save(url, captured)
-                reportNetworkMedia(url, BrowserState.url.value, "network", captured)
+                reportNetworkMedia(url, tab.rawUrl, "network", captured)
             }
             return super.shouldInterceptRequest(view, request)
         }
 
         override fun onLoadResource(view: WebView?, url: String?) {
-            if (url != null) reportNetworkMedia(url, BrowserState.url.value, "resource")
+            if (url != null) reportNetworkMedia(url, tab.rawUrl, "resource")
             super.onLoadResource(view, url)
         }
     }
 
     webView.webChromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            BrowserState.setProgress(newProgress)
+            TabManager.onLoadingChanged(tab, newProgress < 100, newProgress)
             if (newProgress >= 100) {
-                BrowserState.setLoading(false)
-                view?.let { BrowserState.setNavigation(it.canGoBack(), it.canGoForward()) }
+                view?.let { TabManager.onHistoryChanged(tab, it.canGoBack(), it.canGoForward()) }
             }
             super.onProgressChanged(view, newProgress)
         }
 
         override fun onReceivedTitle(view: WebView?, title: String?) {
-            BrowserState.setTitle(title.orEmpty())
+            TabManager.onTitleChanged(tab, title)
             super.onReceivedTitle(view, title)
         }
 

@@ -3,12 +3,14 @@ package com.moyu.browser.download
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 
 object DownloadStorage {
@@ -72,8 +74,48 @@ object DownloadStorage {
         }
     }
 
-    private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-        "mp4" -> "video/mp4"
+    /** 删除已下载的文件（MediaStore 记录或本机文件），返回是否确实删掉了内容 */
+    fun delete(context: Context, task: com.moyu.browser.model.DownloadTask): Boolean {
+        var deleted = false
+        val uri = task.outputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (uri != null && uri.scheme == "content") {
+            deleted = runCatching {
+                context.contentResolver.delete(uri, null, null) > 0
+            }.getOrDefault(false)
+        }
+        val path = task.outputPath
+        if (!path.isNullOrBlank()) {
+            val file = File(path)
+            if (file.exists() && file.isFile) {
+                deleted = runCatching { file.delete() }.getOrDefault(false) || deleted
+            }
+        }
+        return deleted
+    }
+
+    /** 生成分享 Intent；找不到文件时返回 null */
+    fun shareIntent(context: Context, task: com.moyu.browser.model.DownloadTask): Intent? {
+        val contentUri = task.outputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val uri = contentUri ?: task.outputPath?.let { path ->
+            val file = File(path)
+            if (!file.exists()) null
+            else runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull()
+        } ?: return null
+
+        return Intent(Intent.ACTION_SEND).apply {
+            type = mimeOf(task.outputPath ?: task.title)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, task.title)
+            putExtra(Intent.EXTRA_TEXT, task.title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /** 按文件名推断 MIME，供打开/分享使用 */
+    fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
         "m4a", "aac" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
         "wav" -> "audio/wav"

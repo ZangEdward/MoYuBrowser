@@ -41,11 +41,6 @@ object BrowserState {
     val showHome = _showHome.asStateFlow()
     fun setShowHome(value: Boolean) { _showHome.value = value }
 
-    /** 用户是否主动打开过网页（区别于启动时的预加载，返回键据此决定回网页还是退出） */
-    private val _userNavigated = MutableStateFlow(false)
-    val userNavigated = _userNavigated.asStateFlow()
-    fun setUserNavigated(value: Boolean) { _userNavigated.value = value }
-
     private val _resources = MutableStateFlow<List<MediaResource>>(emptyList())
     val resources = _resources.asStateFlow()
 
@@ -83,6 +78,9 @@ object BrowserState {
     fun addTask(task: DownloadTask) { _tasks.value = listOf(task) + _tasks.value }
     fun updateTask(id: String, block: (DownloadTask) -> DownloadTask) {
         _tasks.value = _tasks.value.map { if (it.id == id) block(it) else it }
+    }
+    fun removeTask(id: String) {
+        _tasks.value = _tasks.value.filterNot { it.id == id }
     }
 
     private val _message = MutableStateFlow("")
