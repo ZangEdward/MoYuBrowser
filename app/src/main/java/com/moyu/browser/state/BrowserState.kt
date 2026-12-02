@@ -36,6 +36,11 @@ object BrowserState {
     val desktopMode = _desktopMode.asStateFlow()
     fun setDesktopMode(value: Boolean) { _desktopMode.value = value }
 
+    /** 当前是否显示新标签页（Edge 风格起始页） */
+    private val _showHome = MutableStateFlow(true)
+    val showHome = _showHome.asStateFlow()
+    fun setShowHome(value: Boolean) { _showHome.value = value }
+
     private val _resources = MutableStateFlow<List<MediaResource>>(emptyList())
     val resources = _resources.asStateFlow()
 

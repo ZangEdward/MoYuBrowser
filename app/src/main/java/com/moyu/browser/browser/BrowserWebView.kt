@@ -22,11 +22,24 @@ class BrowserController {
     var webView: WebView? = null
         private set
 
-    fun attach(view: WebView) { webView = view }
+    /** WebView 尚未创建时缓存待加载地址（新标签页切换场景） */
+    private var pendingUrl: String? = null
+
+    fun attach(view: WebView) {
+        webView = view
+        pendingUrl?.let {
+            webView?.loadUrl(it)
+            pendingUrl = null
+        }
+    }
 
     fun load(url: String) {
         val target = normalizeUrl(url)
-        webView?.loadUrl(target)
+        if (webView != null) {
+            webView?.loadUrl(target)
+        } else {
+            pendingUrl = target
+        }
         BrowserState.setUrl(target)
     }
 
