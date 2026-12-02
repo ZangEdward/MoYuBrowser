@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -66,10 +68,25 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DownloadEngine.init(this)
         TabManager.init(this)
+        openFromIntent(intent)
         setContent {
             MoYuBrowserTheme {
                 BrowserScreen()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openFromIntent(intent)
+    }
+
+    /** 其他应用分享/点击链接打开时，直接在当前标签页加载 */
+    private fun openFromIntent(intent: Intent?) {
+        val data = intent?.dataString ?: return
+        if (data.startsWith("http://", true) || data.startsWith("https://", true)) {
+            TabManager.open(data)
         }
     }
 }
@@ -163,7 +180,7 @@ private fun BrowserScreen() {
                 onOpenHome = { TabManager.setActiveHome(true) },
                 onOpenResources = {
                     if (resources.isNotEmpty()) showResources = true
-                    else BrowserState.postMessage("暂未嗅探到资源，先打开页面播放视频")
+                    else BrowserState.postMessage("先打开页面并播放视频，再回来看看")
                 },
                 onOpenSite = { site -> navigate(site) }
             )
@@ -190,7 +207,7 @@ private fun BrowserScreen() {
                     onRefresh = { TabManager.reload() },
                     onDownload = {
                         if (resources.isNotEmpty()) showResources = true
-                        else BrowserState.postMessage("暂未嗅探到媒体资源，播放视频或音频后再试")
+                        else BrowserState.postMessage("先播放视频或音频，再点这里")
                     }
                 )
             }
@@ -266,7 +283,14 @@ private fun BrowserScreen() {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomBarsHeight(), start = 12.dp, end = 12.dp)
-        )
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            )
+        }
     }
 
     if (showResources) {
