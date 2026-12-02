@@ -2,6 +2,7 @@ package com.moyu.browser.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +43,9 @@ import com.moyu.browser.model.MediaResource
 import com.moyu.browser.ui.theme.errorColor
 import com.moyu.browser.ui.theme.successColor
 import com.moyu.browser.util.FileUtils
+
+/** 三个并排的小按钮统一内边距，保证文字不折行 */
+private val ButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
 
 /** 嗅探到的资源列表 */
 @Composable
@@ -180,18 +184,41 @@ fun TaskSheet(
                             )
                             if (task.status == DownloadTask.Status.DONE) {
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { onOpen(task) }) {
-                                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onOpen(task) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = ButtonPadding
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("打开")
+                                        Text("打开", maxLines = 1, softWrap = false)
                                     }
-                                    OutlinedButton(onClick = { onShare(task) }) {
-                                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    OutlinedButton(
+                                        onClick = { onShare(task) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = ButtonPadding
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Share,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("分享")
+                                        Text("分享", maxLines = 1, softWrap = false)
                                     }
-                                    OutlinedButton(onClick = { onDelete(task) }) {
+                                    OutlinedButton(
+                                        onClick = { onDelete(task) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = ButtonPadding
+                                    ) {
                                         Icon(
                                             Icons.Filled.Delete,
                                             contentDescription = null,
@@ -199,7 +226,7 @@ fun TaskSheet(
                                             tint = errorColor()
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("删除", color = errorColor())
+                                        Text("删除", color = errorColor(), maxLines = 1, softWrap = false)
                                     }
                                 }
                             } else if (task.status == DownloadTask.Status.FAILED) {

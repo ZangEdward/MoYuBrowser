@@ -7,6 +7,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -34,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +45,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import com.moyu.browser.browser.TabManager
 import com.moyu.browser.browser.TabsHost
 import com.moyu.browser.download.DownloadEngine
@@ -71,6 +78,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BrowserScreen() {
     val context = LocalContext.current
+
+    // 状态栏区域现在是纯色背景，图标明暗跟随主题，避免看不清
+    val view = LocalView.current
+    val lightIcons = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    SideEffect {
+        val window = (context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = lightIcons
+            isAppearanceLightNavigationBars = lightIcons
+        }
+    }
 
     val url by BrowserState.url.collectAsState()
     val loading by BrowserState.loading.collectAsState()
@@ -123,9 +141,15 @@ private fun BrowserScreen() {
         enabled = !showResources && !showTasks && !showTabs && !showThreadDialog && !showAbout
     ) { handleBack() }
 
-    Box(Modifier.fillMaxSize()) {
-        // 所有标签的 WebView 容器（只显示当前标签）
-        TabsHost(Modifier.fillMaxSize())
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // 所有标签的 WebView 容器（只显示当前标签）。
+        // 系统状态栏区域不铺页面内容，避免网页/工具栏盖住状态栏图标。
+        TabsHost(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(bottom = bottomBarsHeight())
+        )
 
         // 起始页覆盖层
         androidx.compose.animation.AnimatedVisibility(
@@ -150,11 +174,12 @@ private fun BrowserScreen() {
             ProgressLine(progress = progress, visible = loading && !showHome)
         }
 
-        // 底部地址栏 + 导航栏
+        // 底部地址栏 + 导航栏（整条不透明，避免网页内容从缝隙透出）
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
         ) {
             if (!showHome && !showAddressInput) {
                 AddressBar(
@@ -235,7 +260,13 @@ private fun BrowserScreen() {
             )
         }
 
-        SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
+        // 提示条浮在地址栏/导航栏上方，不遮挡底部按钮
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomBarsHeight(), start = 12.dp, end = 12.dp)
+        )
     }
 
     if (showResources) {
@@ -335,7 +366,7 @@ private fun BrowserScreen() {
             title = { Text("关于") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("墨鱼浏览器 · v1.5", style = MaterialTheme.typography.titleMedium)
+                    Text("墨鱼浏览器 · v1.6", style = MaterialTheme.typography.titleMedium)
                     Text("Material 3 界面，默认电脑访问模式，基于系统 Chromium 内核，支持多标签页。")
                     Text("播放视频或音频时自动嗅探资源并显示文件大小，m3u8 合并转封装 MP4，B 站自动解析 DASH 音视频合并。")
                     Text("下载复用浏览器 Cookie 与请求头，支持多线程 Range 分片提速。")
