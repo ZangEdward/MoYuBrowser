@@ -316,12 +316,6 @@ fun StartPage(
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = colors.onSurfaceVariant.copy(alpha = 0.6f)
-                )
             }
         }
 
@@ -481,7 +475,7 @@ fun AddressInput(
                 },
                 label = {
                     Text(
-                        "粘贴并访问：" + clipUrl.take(48),
+                        "粘贴并访问：" + clipUrl.take(60),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -493,7 +487,9 @@ fun AddressInput(
                         modifier = Modifier.size(AssistChipDefaults.IconSize)
                     )
                 },
-                modifier = Modifier.padding(start = 20.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
             )
         }
 
