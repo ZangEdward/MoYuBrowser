@@ -33,21 +33,29 @@ object SizeProber {
             if (!inFlight.add(resource.url)) return
         }
         scope.launch {
-            var size = -1L
-            try {
-                size = probeOnce(resource, "HEAD")
-                if (size <= 0) size = probeOnce(resource, "GET_RANGE")
-                if (size <= 0) size = probeOnce(resource, "GET")
-            } catch (_: Exception) {
-            } finally {
-                // 只有拿到有效大小才写回；-1 表示探测失败，此时保留状态里的原值
-                // （可能 JS 已写入准确值），不能把 "探测中" 永久留在列表里。
-                val latest = RequestHeaderStore.sizeFor(resource.url)
-                val finalSize = if (size > 0) size else latest
-                if (finalSize > 0) BrowserState.updateResourceSize(resource.url, finalSize)
-                synchronized(inFlight) { inFlight.remove(resource.url) }
+            var size = probeAll(resource)
+            // B 站 DASH 是视频流 + 音频流两个文件，列表显示两者之和更接近成品体积
+            val audioUrl = resource.audioUrl
+            if (resource.isDash && !audioUrl.isNullOrBlank()) {
+                val audioSize = probeAll(resource.copy(url = audioUrl, audioUrl = null, isDash = false))
+                if (audioSize > 0) size = if (size > 0) size + audioSize else audioSize
             }
+            // 探测成功写真实大小；失败则标记为 0（大小未知），
+            // 不能把 -1（探测中）永久留在列表里，那会一直显示"探测大小中…"。
+            val latest = RequestHeaderStore.sizeFor(resource.url)
+            val finalSize = if (size > 0) size else latest
+            BrowserState.updateResourceSize(resource.url, if (finalSize > 0) finalSize else 0L)
+            synchronized(inFlight) { inFlight.remove(resource.url) }
         }
+    }
+
+    /** HEAD → Range → GET 依次尝试，任一拿到大小即返回 */
+    private fun probeAll(resource: MediaResource): Long {
+        val head = runCatching { probeOnce(resource, "HEAD") }.getOrDefault(-1L)
+        if (head > 0) return head
+        val range = runCatching { probeOnce(resource, "GET_RANGE") }.getOrDefault(-1L)
+        if (range > 0) return range
+        return runCatching { probeOnce(resource, "GET") }.getOrDefault(-1L)
     }
 
     private fun probeOnce(resource: MediaResource, mode: String): Long {

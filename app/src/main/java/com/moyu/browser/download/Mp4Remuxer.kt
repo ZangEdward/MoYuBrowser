@@ -62,4 +62,68 @@ object Mp4Remuxer {
             extractor.release()
         }
     }
+
+    /**
+     * 把 B 站 DASH 的独立视频流与音频流合并为一个 MP4。
+     * 两个 MediaExtractor 分别读取，写入同一个 MediaMuxer，不重新编码。
+     */
+    fun remuxDashToMp4(video: File, audio: File?, output: File): Boolean {
+        val videoExtractor = MediaExtractor()
+        var audioExtractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(video.absolutePath)
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            val sources = mutableListOf<Pair<MediaExtractor, Int>>()
+            for (i in 0 until videoExtractor.trackCount) {
+                val format = videoExtractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    sources.add(videoExtractor to muxer.addTrack(format))
+                    videoExtractor.selectTrack(i)
+                    break
+                }
+            }
+            if (audio != null && audio.length() > 0) {
+                audioExtractor = MediaExtractor()
+                audioExtractor.setDataSource(audio.absolutePath)
+                for (i in 0 until audioExtractor.trackCount) {
+                    val format = audioExtractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("audio/")) {
+                        sources.add(audioExtractor to muxer.addTrack(format))
+                        audioExtractor.selectTrack(i)
+                        break
+                    }
+                }
+            }
+            if (sources.isEmpty()) {
+                output.delete()
+                return false
+            }
+
+            muxer.start()
+            val buffer = ByteBuffer.allocateDirect(512 * 1024)
+            val info = MediaCodec.BufferInfo()
+            for ((extractor, trackIndex) in sources) {
+                while (true) {
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                    muxer.writeSampleData(trackIndex, buffer, info)
+                    extractor.advance()
+                }
+            }
+            muxer.stop()
+            return output.exists() && output.length() > 0
+        } catch (_: Exception) {
+            if (output.exists()) output.delete()
+            return false
+        } finally {
+            try { muxer?.release() } catch (_: Exception) {}
+            try { videoExtractor.release() } catch (_: Exception) {}
+            try { audioExtractor?.release() } catch (_: Exception) {}
+        }
+    }
 }

@@ -1,9 +1,11 @@
 package com.moyu.browser.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -97,6 +99,7 @@ private fun BrowserScreen() {
     val canForward by BrowserState.canGoForward.collectAsState()
     val desktopMode by BrowserState.desktopMode.collectAsState()
     val showHome by BrowserState.showHome.collectAsState()
+    val userNavigated by BrowserState.userNavigated.collectAsState()
     val resources by BrowserState.resources.collectAsState()
     val tasks by BrowserState.tasks.collectAsState()
     val message by BrowserState.message.collectAsState()
@@ -117,11 +120,26 @@ private fun BrowserScreen() {
         }
     }
     LaunchedEffect(Unit) {
-        controller.load(url)
+        controller.load(url, userInitiated = false)
     }
 
     val resourceSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val taskSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // 返回键分层处理：关浮层 → 关菜单 → 回到网页 → 网页历史后退 → 退到后台
+    // 弹窗/底部弹层打开时禁用本处理器，交给它们自己的返回逻辑关闭。
+    fun handleBack() {
+        when {
+            showAddressInput -> showAddressInput = false
+            menuExpanded -> menuExpanded = false
+            showHome && userNavigated -> BrowserState.setShowHome(false)
+            canBack -> controller.goBack()
+            else -> (context as? Activity)?.moveTaskToBack(true)
+        }
+    }
+    BackHandler(
+        enabled = !showResources && !showTasks && !showTabs && !showThreadDialog && !showAbout
+    ) { handleBack() }
 
     Box(Modifier.fillMaxSize()) {
         // WebView 常驻底层，避免切换新标签页时销毁重建、丢失历史
@@ -166,10 +184,10 @@ private fun BrowserScreen() {
                 )
             }
             EdgeBottomNav(
-                canBack = canBack,
+                canBack = canBack || (showHome && userNavigated),
                 canForward = canForward,
                 tabCount = 1,
-                onBack = { controller.goBack() },
+                onBack = { handleBack() },
                 onForward = { controller.goForward() },
                 onNewTab = { BrowserState.setShowHome(true) },
                 onShowTabs = { showTabs = true },
@@ -292,7 +310,7 @@ private fun BrowserScreen() {
             title = { Text("关于") },
             text = {
                 Column {
-                    Text("墨鱼浏览器 · v1.3", style = MaterialTheme.typography.titleMedium)
+                    Text("墨鱼浏览器 · v1.4", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text("Edge 风格界面，默认电脑访问模式，基于系统 Chromium 内核。")
                     Text("播放视频或音频时自动嗅探资源，显示文件大小，可从地址栏下载；m3u8 会合并转封装为 MP4。")

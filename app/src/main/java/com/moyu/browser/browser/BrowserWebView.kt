@@ -12,9 +12,15 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.moyu.browser.download.BiliResolver
 import com.moyu.browser.download.SizeProber
 import com.moyu.browser.model.MediaResource
 import com.moyu.browser.state.BrowserState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /** 承载 WebView 并暴露给 UI 控制 */
@@ -33,19 +39,24 @@ class BrowserController {
         }
     }
 
-    fun load(url: String) {
+    fun load(url: String, userInitiated: Boolean = true) {
         val target = normalizeUrl(url)
         if (webView != null) {
             webView?.loadUrl(target)
         } else {
             pendingUrl = target
         }
+        // 启动时的预加载不算用户导航，否则返回键在起始页就会误判"有网页可回"
+        if (userInitiated) BrowserState.setUserNavigated(true)
         BrowserState.setUrl(target)
     }
 
     fun reload() { webView?.reload() }
     fun goBack() { webView?.goBack() }
     fun goForward() { webView?.goForward() }
+
+    /** 是否还能在网页历史里后退（WebView 必须主线程访问，这里用状态值） */
+    fun canGoBack(): Boolean = BrowserState.canGoBack.value
 
     fun injectSniffer() {
         webView?.evaluateJavascript(MediaSniffer.script(), null)
@@ -66,6 +77,36 @@ class BrowserController {
     }
 }
 
+/** B 站解析用的协程作用域 */
+private val biliScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * B 站视频嗅探：网页用 MSE 播放 DASH 流，JS 只能拿到 blob: 地址，
+ * 因此主动调用公开 playurl 接口解析出视频/音频流，加入嗅探列表。
+ */
+fun resolveBiliIfNeeded(pageUrl: String) {
+    if (!BiliResolver.isBiliPage(pageUrl)) return
+    biliScope.launch {
+        val result = BiliResolver.resolve(pageUrl, RequestHeaderStore.cookieFor(pageUrl))
+            ?: return@launch
+        val resource = MediaResource(
+            id = UUID.randomUUID().toString(),
+            url = result.video.url,
+            title = "${result.title}（${result.qualityLabel}）",
+            pageUrl = pageUrl,
+            source = "B站DASH",
+            headers = result.video.headers,
+            audioUrl = result.audio?.url,
+            isDash = result.audio != null,
+            // DASH 拿不到 Content-Length，交给 SizeProber 探测视频+音频总和
+            sizeBytes = -1L
+        )
+        withContext(Dispatchers.Main) {
+            if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
+        }
+    }
+}
+
 /** 把网络层捕获到的媒体地址上报到统一状态 */
 private fun reportNetworkMedia(
     url: String,
@@ -74,6 +115,13 @@ private fun reportNetworkMedia(
     headers: Map<String, String> = emptyMap()
 ) {
     if (!looksLikeMedia(url)) return
+    // B 站 DASH 分片（.m4s / upgcxcode CDN）由 BiliResolver 统一解析并合并，
+    // 不把裸分片加入列表，否则会出现一堆无声的碎片；普通 mp4/m3u8 仍然照常上报。
+    val lowerUrl = url.lowercase()
+    val isBiliDashChunk = lowerUrl.contains("upgcxcode") ||
+        (lowerUrl.contains(".m4s") &&
+            (lowerUrl.contains("bilivideo") || lowerUrl.contains("mcdn") || lowerUrl.contains("bilibili")))
+    if (isBiliDashChunk) return
     if (headers.isNotEmpty()) RequestHeaderStore.save(url, headers)
 
     // CocoCut 从响应头直接读 Content-Length；安卓 WebView 没有对应回调，
@@ -183,7 +231,15 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
                 BrowserState.setNavigation(it.canGoBack(), it.canGoForward())
                 controller.injectSniffer()
             }
+            if (!url.isNullOrBlank()) resolveBiliIfNeeded(url)
             super.onPageFinished(view, url)
+        }
+
+        /** SPA 用 history.pushState 改地址不会触发 onPageFinished，这里同步前进/后退可用性 */
+        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+            view?.let { BrowserState.setNavigation(it.canGoBack(), it.canGoForward()) }
+            if (!url.isNullOrBlank()) BrowserState.setUrl(url)
+            super.doUpdateVisitedHistory(view, url, isReload)
         }
 
         /**

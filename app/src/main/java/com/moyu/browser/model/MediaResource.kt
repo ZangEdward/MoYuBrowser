@@ -11,6 +11,10 @@ data class MediaResource(
     val headers: Map<String, String> = emptyMap(),
     /** 文件大小（字节）。-1=待探测，0=无法获取 */
     val sizeBytes: Long = -1L,
+    /** B 站 DASH：视频流地址（本条 resource.url 为视频），音频流地址单独存 */
+    val audioUrl: String? = null,
+    /** 是否为需要音视频合并的 DASH 资源 */
+    val isDash: Boolean = false,
     val detectedAt: Long = System.currentTimeMillis()
 ) {
     val isHls: Boolean
@@ -21,6 +25,7 @@ data class MediaResource(
 
     val kindLabel: String
         get() = when {
+            isDash -> "B站 DASH（音视频合并）"
             isHls -> "m3u8 直播/点播"
             url.substringBefore('?').lowercase().let {
                 it.endsWith(".mp3") || it.endsWith(".m4a") || it.endsWith(".aac") || it.endsWith(".wav")

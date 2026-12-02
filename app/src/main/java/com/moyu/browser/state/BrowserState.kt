@@ -41,6 +41,11 @@ object BrowserState {
     val showHome = _showHome.asStateFlow()
     fun setShowHome(value: Boolean) { _showHome.value = value }
 
+    /** 用户是否主动打开过网页（区别于启动时的预加载，返回键据此决定回网页还是退出） */
+    private val _userNavigated = MutableStateFlow(false)
+    val userNavigated = _userNavigated.asStateFlow()
+    fun setUserNavigated(value: Boolean) { _userNavigated.value = value }
+
     private val _resources = MutableStateFlow<List<MediaResource>>(emptyList())
     val resources = _resources.asStateFlow()
 
@@ -52,10 +57,14 @@ object BrowserState {
         return true
     }
 
-    /** 更新嗅探到的资源大小（Range/HEAD 探测结果） */
+    /** 更新嗅探到的资源大小（Range/HEAD 探测结果）。负数视为无效，忽略，避免把已知大小改回待探测 */
     fun updateResourceSize(url: String, sizeBytes: Long) {
+        if (sizeBytes < 0) return
         _resources.value = _resources.value.map {
-            if (it.url == url) it.copy(sizeBytes = sizeBytes) else it
+            if (it.url == url) {
+                // 已拿到确切大小时不再被更小的估计值覆盖
+                if (it.sizeBytes > 0 && sizeBytes == 0L) it else it.copy(sizeBytes = sizeBytes)
+            } else it
         }
     }
 

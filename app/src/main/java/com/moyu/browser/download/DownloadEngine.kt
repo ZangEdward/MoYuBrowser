@@ -62,10 +62,10 @@ object DownloadEngine {
                 BrowserState.updateTask(taskId) {
                     it.copy(status = DownloadTask.Status.DOWNLOADING, detail = "开始下载")
                 }
-                val result = if (resource.isHls) {
-                    downloadHls(resource, taskId)
-                } else {
-                    downloadDirect(resource, taskId)
+                val result = when {
+                    resource.isDash -> downloadDash(resource, taskId)
+                    resource.isHls -> downloadHls(resource, taskId)
+                    else -> downloadDirect(resource, taskId)
                 }
 
                 BrowserState.updateTask(taskId) {
@@ -293,7 +293,44 @@ object DownloadEngine {
     }
 
     /** source 不支持 Range 或响应被压缩时回退单流 */
-    private suspend fun downloadSingle(resource: MediaResource, taskId: String, output: File) {
+    /** B 站 DASH：分别下载视频流与音频流，再用 MediaMuxer 合成 MP4 */
+    private suspend fun downloadDash(resource: MediaResource, taskId: String): Result {
+        val audioUrl = resource.audioUrl
+            ?: throw IOException("缺少音频流地址")
+        updateProgress(taskId, 5, "正在下载视频流")
+
+        val videoRes = resource.copy(url = resource.url, headers = resource.headers + mapOf(
+            "Referer" to "https://www.bilibili.com/",
+            "Origin" to "https://www.bilibili.com"
+        ))
+        val audioRes = resource.copy(url = audioUrl, headers = resource.headers + mapOf(
+            "Referer" to "https://www.bilibili.com/",
+            "Origin" to "https://www.bilibili.com"
+        ))
+
+        val videoFile = File(DownloadStorage.workDir(context), "${taskId}_video.m4s")
+        val audioFile = File(DownloadStorage.workDir(context), "${taskId}_audio.m4s")
+        try {
+            downloadSingle(videoRes, taskId, videoFile, 5, 70, "视频流")
+            updateProgress(taskId, 75, "正在下载音频流")
+            downloadSingle(audioRes, taskId, audioFile, 75, 93, "音频流")
+
+            updateProgress(taskId, 95, "正在合并音视频")
+            val mp4 = File(DownloadStorage.workDir(context), "${taskId}_dash.mp4")
+            if (!Mp4Remuxer.remuxDashToMp4(videoFile, audioFile, mp4)) {
+                throw IOException("音视频合并失败")
+            }
+            return Result(mp4, "mp4")
+        } finally {
+            if (videoFile.exists()) videoFile.delete()
+            if (audioFile.exists()) audioFile.delete()
+        }
+    }
+
+    private suspend fun downloadSingle(
+        resource: MediaResource, taskId: String, output: File,
+        progressFrom: Int = 0, progressTo: Int = 100, label: String = "单流下载"
+    ) {
         val conn = openConnection(resource)
         try {
             val code = conn.responseCode
@@ -311,9 +348,10 @@ object DownloadEngine {
                         read += count
                         if (read - lastReport >= 400 * 1024) {
                             lastReport = read
-                            val percent = if (total > 0) (read * 100 / total).toInt().coerceAtMost(99) else -1
-                            if (percent > 0) {
-                                updateProgress(taskId, percent, "单流下载 ${FileUtils.humanSize(read)}")
+                            val fraction = if (total > 0) (read * 100 / total).toInt().coerceIn(0, 99) else -1
+                            if (fraction >= 0) {
+                                val percent = progressFrom + ((progressTo - progressFrom) * fraction / 100)
+                                updateProgress(taskId, percent.coerceIn(0, 100), "$label ${FileUtils.humanSize(read)}")
                             }
                         }
                     }
