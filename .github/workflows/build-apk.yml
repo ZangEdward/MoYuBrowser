@@ -43,6 +43,11 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0" platform-tools
 
+      - name: Fetch Gradle wrapper jar
+        run: |
+          curl -fsSL --retry 3 -o gradle/wrapper/gradle-wrapper.jar \
+            https://raw.githubusercontent.com/ZangEdward/MoyuDlnaDownload/main/gradle/wrapper/gradle-wrapper.jar
+
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
