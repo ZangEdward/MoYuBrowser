@@ -2,6 +2,7 @@ package com.moyu.browser.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.view.ViewGroup
 import android.webkit.JsResult
@@ -147,7 +148,10 @@ internal fun createWebView(
     tab: Tab
 ): WebView {
     val webView = WebView(context)
-    webView.setBackgroundColor(Color.WHITE)
+    // 页面首帧绘制前先铺一层与主题一致的底色，深色模式下不会闪白
+    val nightMode = (context.resources.configuration.uiMode and
+        Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    webView.setBackgroundColor(if (nightMode) 0xFF111318.toInt() else Color.WHITE)
     webView.layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT
