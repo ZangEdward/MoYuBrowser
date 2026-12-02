@@ -12,7 +12,7 @@
   - Hook `<video>/<audio>.src`、`load()`/`play()`、`setAttribute('src')`、动态插入节点、XHR 与 `fetch`；
   - 网络层兜底捕获 `m3u8/mp4/flv/ts/m4s/mp3...` 请求，应对 CSP 拦截 JS 的页面；
   - 自动过滤 `blob:`/`data:` 等无法直接下载的地址。
-- **资源大小**：优先从响应头 `Content-Length`（XHR/fetch/WebView 响应回调）直接取体积并立刻显示；拿不到时再异步探测（HEAD → Range → GET 响应头），列表直接显示文件大小，便于挑选清晰度。
+- **资源大小**：优先从 XHR/fetch 响应头 `Content-Length` 直接取体积并立刻显示；拿不到时再异步探测（HEAD → Range → GET 响应头），列表直接显示文件大小，便于挑选清晰度。
 - **一键下载**：点击地址栏下载图标，从嗅探列表选择资源。
 - **Cookie / 请求头复用**：对照 CocoCut 3.14 源码实现——捕获页面 XHR/fetch 发出的请求头（Authorization / X-Token 等自定义头）与 WebView Cookie（含 HttpOnly），下载时按 URL 精确匹配、同域最近请求兜底，并同时带 `Referer` 与 `X-Referer`，大幅降低 403 / 防盗链失败率。
 - **多线程下载**：直链先发 `Range: bytes=0-0` 探测，按 CocoCut 的条件判断（`206` + 已知总长 + 未压缩 + `Accept-Ranges: bytes`），支持分片时按文件大小规划分片（小文件少片、大文件多片，每连接预留 8 片盈余防止慢片拖尾），多连接工作窃取并发写入，严格校验 `Content-Range` 与实收字节数；若源站返回 `200` 忽略 Range，立即回退单流重下，避免写出错位文件。m3u8 分片也使用同一并发设置。线程数可在菜单中调整（2/4/8/12/16/24/32，默认 8）。
