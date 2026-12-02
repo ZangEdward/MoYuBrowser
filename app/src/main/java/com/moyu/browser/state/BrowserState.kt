@@ -52,7 +52,12 @@ object BrowserState {
     /** 返回 true 表示是新发现的资源 */
     fun onResourceFound(resource: MediaResource): Boolean {
         if (resource.url.isBlank()) return false
-        if (_resources.value.any { it.url == resource.url }) return false
+        val path = resource.url.substringBefore('?')
+        // 同一路径 + 同一标题视为同一资源：统计打点这类接口只会变查询串里的随机 id
+        val duplicated = _resources.value.any {
+            it.url == resource.url || (it.url.substringBefore('?') == path && it.title == resource.title)
+        }
+        if (duplicated) return false
         _resources.value = listOf(resource) + _resources.value
         return true
     }

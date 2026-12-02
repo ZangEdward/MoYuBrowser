@@ -79,11 +79,12 @@ object MediaSniffer {
 
   function isMedia(u){
     var s = String(u).toLowerCase();
-    if (/\.(m3u8|mp4|flv|mkv|webm|ts|m4s|mp3|m4a|aac|wav|mov|m4v)(\?|#|$)/.test(s)) return true;
-    if (s.indexOf('m3u8') >= 0) return true;
-    if (s.indexOf('mpegurl') >= 0) return true;
-    if (s.indexOf('/hls/') >= 0) return true;
-    if (s.indexOf('manifest.mpd') >= 0) return true;
+    // 只看路径：查询串里带 .mp4/.ts 字样的是统计打点，不是媒体
+    var path = s.split('#')[0].split('?')[0];
+    if (/\.(m3u8|mp4|flv|mkv|webm|ts|m4s|mp3|m4a|aac|wav|mov|m4v)$/.test(path)) return true;
+    if (path.indexOf('m3u8') >= 0) return true;
+    if (path.indexOf('manifest.mpd') >= 0) return true;
+    if (path.indexOf('/hls/') >= 0) return true;
     return false;
   }
 

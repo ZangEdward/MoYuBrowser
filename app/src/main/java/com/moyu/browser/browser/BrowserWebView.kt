@@ -115,11 +115,7 @@ private fun reportNetworkMedia(
     if (!looksLikeMedia(url)) return
     // B 站 DASH 分片（.m4s / upgcxcode CDN）由 BiliResolver 统一解析并合并，
     // 不把裸分片加入列表，否则会出现一堆无声的碎片；普通 mp4/m3u8 仍然照常上报。
-    val lowerUrl = url.lowercase()
-    val isBiliDashChunk = lowerUrl.contains("upgcxcode") ||
-        (lowerUrl.contains(".m4s") &&
-            (lowerUrl.contains("bilivideo") || lowerUrl.contains("mcdn") || lowerUrl.contains("bilibili")))
-    if (isBiliDashChunk) return
+    if (isBiliDashChunk(url)) return
     if (headers.isNotEmpty()) RequestHeaderStore.save(url, headers)
 
     // CocoCut 从响应头直接读 Content-Length；安卓 WebView 没有对应回调，
@@ -179,17 +175,21 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
 
     val bridge = MediaSniffer.Bridge(
         onFound = { url, kind, title, pageUrl, headers ->
-            val resource = MediaResource(
-                id = UUID.randomUUID().toString(),
-                url = url,
-                title = title.ifBlank { BrowserState.title.value },
-                pageUrl = pageUrl.ifBlank { BrowserState.url.value },
-                source = kind.ifBlank { "页面" },
-                headers = headers,
-                sizeBytes = RequestHeaderStore.sizeFor(url)
-            )
-            if (BrowserState.onResourceFound(resource) && resource.sizeBytes <= 0) {
-                SizeProber.probe(resource)
+            // JS 的 isMedia 规则较宽（要兜住无扩展名的 HLS），这里用 Kotlin 侧同一套规则
+            // 再校验一次，挡掉统计打点、.mp4 出现在查询串里的伪媒体地址。
+            if (looksLikeMedia(url) && !isBiliDashChunk(url)) {
+                val resource = MediaResource(
+                    id = UUID.randomUUID().toString(),
+                    url = url,
+                    title = title.ifBlank { BrowserState.title.value },
+                    pageUrl = pageUrl.ifBlank { BrowserState.url.value },
+                    source = kind.ifBlank { "页面" },
+                    headers = headers,
+                    sizeBytes = RequestHeaderStore.sizeFor(url)
+                )
+                if (BrowserState.onResourceFound(resource) && resource.sizeBytes <= 0) {
+                    SizeProber.probe(resource)
+                }
             }
         },
         onHeaders = { url, headers -> RequestHeaderStore.save(url, headers) },
