@@ -69,10 +69,26 @@ object TabManager {
         }
     }
 
-    /** Compose 里的容器就绪：把已有标签的 WebView 建出来 */
+    /** Compose 里的容器就绪：把已有标签的 WebView 建出来 / 重新挂到新容器 */
     fun attachContainer(view: FrameLayout) {
         container = view
-        tabs.forEach { ensureView(it) }
+        tabs.forEach { tab ->
+            val existing = tab.webView
+            when {
+                existing == null -> ensureView(tab)
+                existing.parent !== view -> {
+                    // Activity 重建（旋转、切换深色模式）后容器换了，把 WebView 迁过来
+                    (existing.parent as? FrameLayout)?.removeView(existing)
+                    view.addView(
+                        existing,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+            }
+        }
         showOnlyActive()
     }
 
