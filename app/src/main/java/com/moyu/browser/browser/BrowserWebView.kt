@@ -173,21 +173,26 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
             super.onPageFinished(view, url)
         }
 
-        /** 网络层兜底：JS 被 CSP 拦截时仍能捕获 m3u8/mp4 等请求 */
+        /**
+         * 网络层兜底：JS 被 CSP 拦截时仍能捕获 m3u8/mp4 等请求。
+         *
+         * 注意：此回调运行在 Chromium 的 IO 线程（如 ThreadPoolForeg），
+         * 绝不能调用任何 WebView 实例方法（view.url / view.settings 等），
+         * 否则 WebView.checkThread() 会直接抛出 RuntimeException 导致闪退。
+         * 页面地址改用主线程维护的 BrowserState.url，且所有存储均为线程安全容器。
+         */
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString()
             if (url != null && request != null) {
-                // 记录页面真实发出的请求头（含自定义鉴权头），供下载复刻。
-                // 不只记录媒体请求：m3u8 分片常是不带扩展名的地址，需要同域头兜底。
                 val captured = request.requestHeaders.mapValues { it.value.orEmpty() }
                 RequestHeaderStore.save(url, captured)
-                reportNetworkMedia(url, view?.url.orEmpty(), "network", captured)
+                reportNetworkMedia(url, BrowserState.url.value, "network", captured)
             }
             return super.shouldInterceptRequest(view, request)
         }
 
         override fun onLoadResource(view: WebView?, url: String?) {
-            if (url != null) reportNetworkMedia(url, view?.url.orEmpty(), "resource")
+            if (url != null) reportNetworkMedia(url, BrowserState.url.value, "resource")
             super.onLoadResource(view, url)
         }
     }
