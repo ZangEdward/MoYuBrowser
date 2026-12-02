@@ -141,7 +141,7 @@ fun TabsHost(modifier: Modifier = Modifier) {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun createWebView(
+internal fun createWebView(
     context: Context,
     controller: BrowserController,
     tab: Tab
