@@ -20,7 +20,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /** 承载 WebView 并暴露给 UI 控制 */
@@ -101,9 +100,8 @@ fun resolveBiliIfNeeded(pageUrl: String) {
             // DASH 拿不到 Content-Length，交给 SizeProber 探测视频+音频总和
             sizeBytes = -1L
         )
-        withContext(Dispatchers.Main) {
-            if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
-        }
+        // StateFlow 更新是线程安全的，直接写状态即可，无需切主线程
+        if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
     }
 }
 

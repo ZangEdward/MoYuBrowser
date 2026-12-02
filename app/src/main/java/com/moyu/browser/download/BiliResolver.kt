@@ -59,19 +59,25 @@ object BiliResolver {
 
     /** 解析页面里的视频，返回可下载的音视频流。cookie 由 WebView 复用。 */
     fun resolve(pageUrl: String, cookie: String): Result? {
-        val bvid = extractBvid(pageUrl) ?: return null
+        val id = extractBvid(pageUrl) ?: return null
+        // av 号和 BV 号用的是不同参数：aid / bvid
+        val idQuery = if (id.startsWith("av", true)) {
+            "aid=" + id.substring(2)
+        } else {
+            "bvid=$id"
+        }
         try {
             val view = getJson(
-                "https://api.bilibili.com/x/web-interface/view?bvid=$bvid", cookie
+                "https://api.bilibili.com/x/web-interface/view?$idQuery", cookie
             )
             if (view.optInt("code", -1) != 0) return null
             val vdata = view.optJSONObject("data") ?: return null
             val cid = vdata.optLong("cid")
             if (cid <= 0) return null
-            val title = vdata.optString("title").ifBlank { bvid }
+            val title = vdata.optString("title").ifBlank { id }
 
             val play = getJson(
-                "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid" +
+                "https://api.bilibili.com/x/player/playurl?$idQuery&cid=$cid" +
                     "&qn=127&fnval=16&fnver=0&fourk=1", cookie
             )
             if (play.optInt("code", -1) != 0) return null
