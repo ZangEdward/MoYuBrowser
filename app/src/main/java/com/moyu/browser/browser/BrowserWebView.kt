@@ -55,10 +55,25 @@ class BrowserController {
 
 /** 把网络层捕获到的媒体地址上报到统一状态 */
 private fun reportNetworkMedia(
-    url: String, pageUrl: String, source: String, headers: Map<String, String> = emptyMap()
+    url: String,
+    pageUrl: String,
+    source: String,
+    headers: Map<String, String> = emptyMap(),
+    responseHeaders: Map<String, String>? = null
 ) {
-    if (!looksLikeMedia(url)) return
+    val contentType = responseHeaders?.entries
+        ?.firstOrNull { it.key.equals("Content-Type", true) }?.value
+    if (!looksLikeMedia(url, contentType)) return
     if (headers.isNotEmpty()) RequestHeaderStore.save(url, headers)
+
+    // CocoCut 在 onHeadersReceived 直接读 Content-Length；这里复用同一思路，
+    // 能在响应回调里拿到体积时就不再额外发探测请求。
+    val responseSize = responseHeaders?.entries
+        ?.firstOrNull { it.key.equals("Content-Length", true) }
+        ?.value?.toLongOrNull() ?: -1L
+    val size = if (responseSize > 0) responseSize else RequestHeaderStore.sizeFor(url)
+    if (size > 0) RequestHeaderStore.saveSize(url, size)
+
     val title = BrowserState.title.value.ifBlank {
         pageUrl.substringAfterLast('/').take(80)
     }
@@ -68,9 +83,12 @@ private fun reportNetworkMedia(
         title = title,
         pageUrl = pageUrl,
         source = source,
-        headers = RequestHeaderStore.headersFor(url)
+        headers = RequestHeaderStore.headersFor(url),
+        sizeBytes = size
     )
-    if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
+    val isNew = BrowserState.onResourceFound(resource)
+    if (!isNew && size > 0) BrowserState.updateResourceSize(url, size)
+    if (isNew && size <= 0) SizeProber.probe(resource)
 }
 
 @Composable
@@ -119,7 +137,8 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
             )
             if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
         },
-        onHeaders = { url, headers -> RequestHeaderStore.save(url, headers) }
+        onHeaders = { url, headers -> RequestHeaderStore.save(url, headers) },
+        onSize = { url, size -> BrowserState.updateResourceSize(url, size) }
     )
     webView.addJavascriptInterface(bridge, MediaSniffer.INTERFACE_NAME)
 
@@ -169,6 +188,28 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
                 reportNetworkMedia(url, view?.url.orEmpty(), "network", captured)
             }
             return super.shouldInterceptRequest(view, request)
+        }
+
+        /**
+         * Android 13+：响应头已到达，直接读 Content-Type / Content-Length。
+         * 对应 CocoCut 的 webRequest.onHeadersReceived，能识别无扩展名的 m3u8 并立即显示体积。
+         */
+        override fun onReceivedResponseHeaders(
+            view: WebView?,
+            request: WebResourceRequest?,
+            response: WebResourceResponse?
+        ) {
+            val url = request?.url?.toString()
+            if (url != null && response != null) {
+                reportNetworkMedia(
+                    url = url,
+                    pageUrl = view?.url.orEmpty(),
+                    source = "response",
+                    headers = RequestHeaderStore.headersFor(url),
+                    responseHeaders = response.responseHeaders
+                )
+            }
+            super.onReceivedResponseHeaders(view, request, response)
         }
 
         override fun onLoadResource(view: WebView?, url: String?) {

@@ -331,7 +331,7 @@ private fun BrowserScreen() {
             title = { Text("关于") },
             text = {
                 Column {
-                    Text("墨鱼浏览器 · v1.0", style = MaterialTheme.typography.titleMedium)
+                    Text("墨鱼浏览器 · v1.1", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text("默认电脑访问模式，基于系统 Chromium 内核。")
                     Text("播放视频或音频时自动嗅探资源，显示文件大小，可从地址栏下载；m3u8 会合并转封装为 MP4。")

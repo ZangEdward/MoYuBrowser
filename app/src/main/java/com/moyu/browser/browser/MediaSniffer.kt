@@ -18,7 +18,8 @@ object MediaSniffer {
             url: String, kind: String, title: String, pageUrl: String,
             headers: Map<String, String>
         ) -> Unit,
-        private val onHeaders: (url: String, headers: Map<String, String>) -> Unit = { _, _ -> }
+        private val onHeaders: (url: String, headers: Map<String, String>) -> Unit = { _, _ -> },
+        private val onSize: (url: String, size: Long) -> Unit = { _, _ -> }
     ) {
         @JavascriptInterface
         fun onFound(url: String?, kind: String?, title: String?, pageUrl: String?) {
@@ -48,6 +49,15 @@ object MediaSniffer {
         fun onHeaders(url: String?, headersJson: String?) {
             if (url.isNullOrBlank()) return
             onHeaders(url, RequestHeaderStore.parseHeaders(headersJson))
+        }
+
+        /** 响应头里的 Content-Length，嗅探列表可立即显示准确体积 */
+        @JavascriptInterface
+        fun onSize(url: String?, size: String?) {
+            val length = size?.toLongOrNull() ?: return
+            if (url.isNullOrBlank()) return
+            RequestHeaderStore.saveSize(url, length)
+            onSize(url, length)
         }
     }
 
@@ -195,10 +205,24 @@ object MediaSniffer {
     var origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function(){
       try {
-        if (this.__moyuUrl && this.__moyuHeaders && Object.keys(this.__moyuHeaders).length) {
-          saveHeaders(this.__moyuUrl, this.__moyuHeaders);
-          xhrHeaders.push({url: this.__moyuUrl, headers: this.__moyuHeaders});
+        var self = this;
+        var reqUrl = this.__moyuUrl;
+        if (reqUrl && this.__moyuHeaders && Object.keys(this.__moyuHeaders).length) {
+          saveHeaders(reqUrl, this.__moyuHeaders);
+          xhrHeaders.push({url: reqUrl, headers: this.__moyuHeaders});
           if (xhrHeaders.length > 60) xhrHeaders.shift();
+        }
+        // CocoCut 从 onHeadersReceived 读 Content-Length；WebView 无该回调，
+        // 改为在 XHR 的 load 事件里读响应头，避免额外发一次探测请求。
+        if (reqUrl) {
+          self.addEventListener('load', function(){
+            try {
+              var len = parseInt(self.getResponseHeader('Content-Length'), 10);
+              if (len > 0 && isMedia(reqUrl)) bridge.onSize(toAbs(reqUrl), String(len));
+              var ct = self.getResponseHeader('Content-Type') || '';
+              if (/mpegurl|m3u/i.test(ct)) report(reqUrl, 'xhr');
+            } catch(e){}
+          });
         }
       } catch(e){}
       return origSend.apply(this, arguments);
@@ -231,7 +255,22 @@ object MediaSniffer {
             if (Object.keys(h).length) saveHeaders(u, h);
           }
         } catch(e){}
-        return origFetch.apply(this, arguments);
+        var promise = origFetch.apply(this, arguments);
+        try {
+          if (u && promise && typeof promise.then === 'function') {
+            promise.then(function(resp){
+              try {
+                var rawLen = resp.headers && resp.headers.get ? resp.headers.get('content-length') : null;
+                var len = parseInt(rawLen, 10);
+                if (len > 0 && isMedia(u)) bridge.onSize(toAbs(u), String(len));
+                var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
+                if (/mpegurl|m3u/i.test(ct)) report(u, 'fetch');
+              } catch(e){}
+              return resp;
+            });
+          }
+        } catch(e){}
+        return promise;
       };
     }
   } catch(e){}

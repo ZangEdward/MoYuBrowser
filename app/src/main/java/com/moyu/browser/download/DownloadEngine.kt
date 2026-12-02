@@ -23,6 +23,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -33,6 +34,9 @@ object DownloadEngine {
     private val permits = Semaphore(2)
 
     private data class Result(val file: File, val extension: String)
+
+    /** 源站返回 200 而不是 206：Range 被忽略，继续分片只会写出错位文件 */
+    private class RangeUnsupported : IOException("服务器忽略 Range 请求")
 
     fun init(context: Context) {
         if (!::context.isInitialized) {
@@ -107,7 +111,7 @@ object DownloadEngine {
         val contentType = probe.contentType.orEmpty()
         val contentRange = probe.getHeaderField("Content-Range")
         val contentEncoding = probe.getHeaderField("Content-Encoding")
-        val contentLength = probe.contentLengthLong
+        val acceptRanges = probe.getHeaderField("Accept-Ranges")
         probe.disconnect()
 
         if (contentType.contains("mpegurl", true) ||
@@ -122,8 +126,9 @@ object DownloadEngine {
         val compressed = !contentEncoding.isNullOrBlank() &&
             !contentEncoding.equals("identity", ignoreCase = true)
 
-        // 206 + 已知总长 + 未压缩 → 走多线程；否则单流
-        val useChunks = code == 206 && total > 0 && !compressed && total >= 512 * 1024
+        // CocoCut 的探测条件：206 + 已知总长 + 未压缩 + 未声明禁止 bytes 分片
+        val rangesAllowed = acceptRanges.isNullOrBlank() || acceptRanges.equals("bytes", true)
+        val useChunks = code == 206 && total > 0 && !compressed && rangesAllowed && total >= 512 * 1024
         if (useChunks) {
             downloadChunked(resource.copy(url = redirected), taskId, total, output)
         } else {
@@ -170,6 +175,7 @@ object DownloadEngine {
 
         val next = AtomicInteger(0)
         val doneBytes = AtomicLong(0)
+        val fallbackToSingle = AtomicBoolean(false)
         var lastReport = 0L
         val workers = minOf(connections, chunkCount)
 
@@ -185,7 +191,12 @@ object DownloadEngine {
                         if (index >= chunkCount) break
                         val start = index * chunkSize
                         val end = minOf(start + chunkSize - 1, total - 1)
-                        downloadChunk(resource, part, start, end, total)
+                        try {
+                            downloadChunk(resource, part, start, end, total)
+                        } catch (e: RangeUnsupported) {
+                            fallbackToSingle.set(true)
+                            break
+                        }
                         val done = doneBytes.addAndGet(end - start + 1)
                         if (done - lastReport >= 512 * 1024 || done == total) {
                             lastReport = done
@@ -199,6 +210,16 @@ object DownloadEngine {
                 }
             }
             jobs.awaitAll()
+        }
+
+        // 源站忽略 Range（返回 200）时，分片数据不可信，CocoCut 同样回退单流重下。
+        if (fallbackToSingle.get()) {
+            part.delete()
+            BrowserState.updateTask(taskId) {
+                it.copy(detail = "源站忽略分片请求，已回退单流下载")
+            }
+            downloadSingle(resource, taskId, output)
+            return
         }
 
         if (!part.renameTo(output)) {
@@ -224,7 +245,7 @@ object DownloadEngine {
             try {
                 conn.setRequestProperty("Range", "bytes=$start-$end")
                 val code = conn.responseCode
-                if (code != 206) throw IOException("分片返回 HTTP $code（源站不支持分片）")
+                if (code != 206) throw RangeUnsupported()
                 val range = conn.getHeaderField("Content-Range")
                     ?: throw IOException("分片缺少 Content-Range")
                 val parsed = parseContentRange(range)
@@ -253,6 +274,8 @@ object DownloadEngine {
                     }
                 }
                 return
+            } catch (e: RangeUnsupported) {
+                throw e
             } catch (e: IOException) {
                 lastError = e
             } finally {
@@ -431,7 +454,11 @@ object DownloadEngine {
         conn.setRequestProperty("User-Agent", DESKTOP_UA)
         val referer = captured.entries.firstOrNull { it.key.equals("Referer", true) }?.value
             ?: resource.pageUrl
-        if (referer.isNotBlank()) conn.setRequestProperty("Referer", referer)
+        if (referer.isNotBlank()) {
+            conn.setRequestProperty("Referer", referer)
+            // CocoCut 同时带 X-Referer，部分 CDN 防盗链只认这个头
+            conn.setRequestProperty("X-Referer", referer)
+        }
 
         // 优先 CookieManager（含 HttpOnly），其次 JS 捕获的 document.cookie
         val cookie = RequestHeaderStore.cookieFor(url)
@@ -441,6 +468,7 @@ object DownloadEngine {
         conn.setRequestProperty("Accept", "*/*")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         conn.setRequestProperty("Accept-Encoding", "identity")
+        conn.setRequestProperty("Cache-Control", "max-age=0")
         return conn
     }
 

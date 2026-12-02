@@ -26,6 +26,8 @@ object RequestHeaderStore {
     )
 
     private val headers = ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val updated = ConcurrentHashMap<String, Long>()
+    private val sizes = ConcurrentHashMap<String, Long>()
 
     /** 保存某个 URL 捕获到的请求头（同名覆盖，大小写不敏感） */
     fun save(url: String, captured: Map<String, String>) {
@@ -38,18 +40,26 @@ object RequestHeaderStore {
             slot.keys.removeAll { it.equals(k, ignoreCase = true) }
             slot[k] = v
         }
+        updated[url] = System.currentTimeMillis()
     }
+
+    /** 保存响应头里直接读到的文件大小（CocoCut 的 Content-Length 嗅探方式） */
+    fun saveSize(url: String, size: Long) {
+        if (url.isNotBlank() && size > 0) sizes[url] = size
+    }
+
+    fun sizeFor(url: String): Long = sizes[url] ?: -1L
 
     fun get(url: String): Map<String, String> = headers[url]?.toMap() ?: emptyMap()
 
-    /** 优先精确匹配，其次同域名任意路径（HLS 分片常与 m3u8 不同路径） */
+    /** 优先精确匹配，其次取同域名最近一次请求（HLS 分片常与 m3u8 不同路径） */
     fun headersFor(url: String): Map<String, String> {
         val exact = get(url)
         if (exact.isNotEmpty()) return exact
         val host = runCatching { URL(url).host.lowercase(Locale.ROOT) }.getOrNull() ?: return emptyMap()
-        return headers.entries.firstOrNull { (key, value) ->
+        return headers.entries.filter { (key, value) ->
             value.isNotEmpty() && runCatching { URL(key).host.lowercase(Locale.ROOT) }.getOrNull() == host
-        }?.value?.toMap() ?: emptyMap()
+        }.maxByOrNull { (key, _) -> updated[key] ?: 0L }?.value?.toMap() ?: emptyMap()
     }
 
     /** WebView 的 Cookie（含 HttpOnly），下载请求按目标 URL 复用 */
@@ -68,5 +78,9 @@ object RequestHeaderStore {
         }.getOrDefault(emptyMap())
     }
 
-    fun clear() = headers.clear()
+    fun clear() {
+        headers.clear()
+        updated.clear()
+        sizes.clear()
+    }
 }

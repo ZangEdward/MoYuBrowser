@@ -51,13 +51,16 @@ object SizeProber {
             captured.forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) runCatching { conn.setRequestProperty(k, v) }
             }
-            conn.setRequestProperty("Referer", captured.entries
+            val referer = captured.entries
                 .firstOrNull { it.key.equals("Referer", true) }?.value
-                ?: resource.pageUrl)
+                ?: resource.pageUrl
+            conn.setRequestProperty("Referer", referer)
+            conn.setRequestProperty("X-Referer", referer)
             conn.setRequestProperty("Cookie", RequestHeaderStore.cookieFor(url)
                 .ifBlank { captured.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty() })
             conn.setRequestProperty("Accept", "*/*")
             conn.setRequestProperty("Accept-Encoding", "identity")
+            conn.setRequestProperty("Cache-Control", "max-age=0")
 
             when (mode) {
                 "HEAD" -> conn.requestMethod = "HEAD"
