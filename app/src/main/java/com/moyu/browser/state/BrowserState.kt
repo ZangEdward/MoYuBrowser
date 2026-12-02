@@ -86,4 +86,9 @@ object BrowserState {
     private val _message = MutableStateFlow("")
     val message = _message.asStateFlow()
     fun postMessage(text: String) { _message.value = text }
+
+    /** 外部（微信/QQ 等）要求打开链接的计数，UI 据此收起浮层 */
+    private val _externalOpen = MutableStateFlow(0)
+    val externalOpen = _externalOpen.asStateFlow()
+    fun notifyExternalOpen() { _externalOpen.value = _externalOpen.value + 1 }
 }

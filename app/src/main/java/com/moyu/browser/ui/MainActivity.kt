@@ -82,11 +82,17 @@ class MainActivity : ComponentActivity() {
         openFromIntent(intent)
     }
 
-    /** 其他应用分享/点击链接打开时，直接在当前标签页加载 */
+    /** 其他应用（微信/QQ 等）「用浏览器打开」时，直接在当前标签页加载 */
     private fun openFromIntent(intent: Intent?) {
-        val data = intent?.dataString ?: return
-        if (data.startsWith("http://", true) || data.startsWith("https://", true)) {
-            TabManager.open(data)
+        if (intent == null) return
+        val fromData = intent.dataString
+        // 有些应用不放在 data 里，而是塞在 EXTRA_TEXT（分享文本常是「标题 + 链接」）
+        val fromExtra = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val raw = (fromData ?: fromExtra)?.trim() ?: return
+        val target = Regex("https?://\\S+").find(raw)?.value ?: raw.substringBefore(' ').trim()
+        if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+            TabManager.open(target)
+            BrowserState.notifyExternalOpen()
         }
     }
 }
@@ -130,6 +136,20 @@ private fun BrowserScreen() {
     var showThreadDialog by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
+
+    val externalOpen by BrowserState.externalOpen.collectAsState()
+    // 从微信等应用跳进来时，收起所有浮层，直接看网页
+    LaunchedEffect(externalOpen) {
+        if (externalOpen > 0) {
+            showAddressInput = false
+            menuExpanded = false
+            showResources = false
+            showTasks = false
+            showTabs = false
+            showAbout = false
+            showThreadDialog = false
+        }
+    }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -390,7 +410,7 @@ private fun BrowserScreen() {
             title = { Text("关于") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("墨鱼浏览器 · v1.6", style = MaterialTheme.typography.titleMedium)
+                    Text("墨鱼浏览器 · v1.7", style = MaterialTheme.typography.titleMedium)
                     Text("Material 3 界面，默认电脑访问模式，基于系统 Chromium 内核，支持多标签页。")
                     Text("播放视频或音频时自动嗅探资源并显示文件大小，m3u8 合并转封装 MP4，B 站自动解析 DASH 音视频合并。")
                     Text("下载复用浏览器 Cookie 与请求头，支持多线程 Range 分片提速。")
