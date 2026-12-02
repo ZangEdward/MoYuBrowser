@@ -1,0 +1,2 @@
+-keep class com.moyu.browser.** { *; }
+-dontwarn okhttp3.**

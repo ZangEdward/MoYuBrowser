@@ -1,0 +1,65 @@
+package com.moyu.browser.state
+
+import com.moyu.browser.model.DownloadTask
+import com.moyu.browser.model.MediaResource
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+object BrowserState {
+
+    private val _url = MutableStateFlow("https://www.bing.com")
+    val url = _url.asStateFlow()
+    fun setUrl(value: String) { _url.value = value }
+
+    private val _title = MutableStateFlow("")
+    val title = _title.asStateFlow()
+    fun setTitle(value: String) { _title.value = value }
+
+    private val _loading = MutableStateFlow(false)
+    val loading = _loading.asStateFlow()
+    fun setLoading(value: Boolean) { _loading.value = value }
+
+    private val _progress = MutableStateFlow(0)
+    val progress = _progress.asStateFlow()
+    fun setProgress(value: Int) { _progress.value = value }
+
+    private val _canGoBack = MutableStateFlow(false)
+    val canGoBack = _canGoBack.asStateFlow()
+    private val _canGoForward = MutableStateFlow(false)
+    val canGoForward = _canGoForward.asStateFlow()
+    fun setNavigation(canBack: Boolean, canForward: Boolean) {
+        _canGoBack.value = canBack
+        _canGoForward.value = canForward
+    }
+
+    private val _desktopMode = MutableStateFlow(true)
+    val desktopMode = _desktopMode.asStateFlow()
+    fun setDesktopMode(value: Boolean) { _desktopMode.value = value }
+
+    private val _resources = MutableStateFlow<List<MediaResource>>(emptyList())
+    val resources = _resources.asStateFlow()
+
+    /** 返回 true 表示是新发现的资源 */
+    fun onResourceFound(resource: MediaResource): Boolean {
+        if (resource.url.isBlank()) return false
+        if (_resources.value.any { it.url == resource.url }) return false
+        _resources.value = listOf(resource) + _resources.value
+        return true
+    }
+
+    fun clearResources() { _resources.value = emptyList() }
+    fun removeResource(url: String) {
+        _resources.value = _resources.value.filterNot { it.url == url }
+    }
+
+    private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
+    val tasks = _tasks.asStateFlow()
+    fun addTask(task: DownloadTask) { _tasks.value = listOf(task) + _tasks.value }
+    fun updateTask(id: String, block: (DownloadTask) -> DownloadTask) {
+        _tasks.value = _tasks.value.map { if (it.id == id) block(it) else it }
+    }
+
+    private val _message = MutableStateFlow("")
+    val message = _message.asStateFlow()
+    fun postMessage(text: String) { _message.value = text }
+}
