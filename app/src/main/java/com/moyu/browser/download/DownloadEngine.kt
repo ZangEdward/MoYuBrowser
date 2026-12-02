@@ -2,6 +2,7 @@ package com.moyu.browser.download
 
 import android.content.Context
 import com.moyu.browser.browser.DESKTOP_UA
+import com.moyu.browser.browser.RequestHeaderStore
 import com.moyu.browser.model.DownloadTask
 import com.moyu.browser.model.MediaResource
 import com.moyu.browser.state.BrowserState
@@ -17,11 +18,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 object DownloadEngine {
 
@@ -32,7 +35,10 @@ object DownloadEngine {
     private data class Result(val file: File, val extension: String)
 
     fun init(context: Context) {
-        if (!::context.isInitialized) this.context = context.applicationContext
+        if (!::context.isInitialized) {
+            this.context = context.applicationContext
+            DownloadSettings.init(context)
+        }
     }
 
     fun enqueue(resource: MediaResource) {
@@ -86,22 +92,189 @@ object DownloadEngine {
         }
     }
 
+    /** 直链：先探测 Range，支持则多线程分片下载，不支持则回退单流 */
     private suspend fun downloadDirect(resource: MediaResource, taskId: String): Result {
+        val probe = openConnection(resource)
+        val code: Int
+        try {
+            probe.setRequestProperty("Range", "bytes=0-0")
+            code = probe.responseCode
+        } catch (e: Exception) {
+            probe.disconnect()
+            throw e
+        }
+        val redirected = probe.url?.toString() ?: resource.url
+        val contentType = probe.contentType.orEmpty()
+        val contentRange = probe.getHeaderField("Content-Range")
+        val contentEncoding = probe.getHeaderField("Content-Encoding")
+        val contentLength = probe.contentLengthLong
+        probe.disconnect()
+
+        if (contentType.contains("mpegurl", true) ||
+            redirected.substringBefore('?').endsWith(".m3u8", true)
+        ) {
+            return downloadHls(resource.copy(url = redirected), taskId)
+        }
+
+        val ext = FileUtils.extensionFrom(contentType, redirected)
+        val output = File(DownloadStorage.workDir(context), "$taskId.$ext")
+        val total = parseContentRangeTotal(contentRange)
+        val compressed = !contentEncoding.isNullOrBlank() &&
+            !contentEncoding.equals("identity", ignoreCase = true)
+
+        // 206 + 已知总长 + 未压缩 → 走多线程；否则单流
+        val useChunks = code == 206 && total > 0 && !compressed && total >= 512 * 1024
+        if (useChunks) {
+            downloadChunked(resource.copy(url = redirected), taskId, total, output)
+        } else {
+            downloadSingle(resource.copy(url = redirected), taskId, output)
+        }
+
+        if ((ext == "ts" || ext == "m2ts") && output.length() > 0) {
+            val mp4 = File(DownloadStorage.workDir(context), "${taskId}_remux.mp4")
+            if (Mp4Remuxer.remuxToMp4(output, mp4)) {
+                output.delete()
+                return Result(mp4, "mp4")
+            }
+        }
+        return Result(output, ext)
+    }
+
+    /** CocoCut 风格分片规划：按体积给基础片数，每连接 8 片盈余，单片 ≥256KB，上限 512 */
+    private fun planChunkCount(total: Long, connections: Int): Int {
+        val bySize = when {
+            total < 5L * 1024 * 1024 -> 4
+            total < 50L * 1024 * 1024 -> 8
+            total < 500L * 1024 * 1024 -> 32
+            else -> 64
+        }
+        val want = maxOf(bySize, connections * 8)
+        val byMin = (total / (256 * 1024)).toInt().coerceAtLeast(1)
+        return minOf(want, byMin).coerceIn(1, 512)
+    }
+
+    private suspend fun downloadChunked(
+        resource: MediaResource,
+        taskId: String,
+        total: Long,
+        output: File
+    ) {
+        val connections = DownloadSettings.connections
+        val chunkCount = planChunkCount(total, connections)
+        val chunkSize = (total + chunkCount - 1) / chunkCount
+        val part = File(DownloadStorage.workDir(context), "${taskId}.part")
+        if (part.exists()) part.delete()
+
+        // 预分配最终大小，多个 worker 各自 RandomAccessFile.seek 到偏移写入
+        RandomAccessFile(part, "rw").use { it.setLength(total) }
+
+        val next = AtomicInteger(0)
+        val doneBytes = AtomicLong(0)
+        var lastReport = 0L
+        val workers = minOf(connections, chunkCount)
+
+        BrowserState.updateTask(taskId) {
+            it.copy(detail = "多线程下载：$workers 连接 · $chunkCount 分片")
+        }
+
+        coroutineScope {
+            val jobs = (0 until workers).map {
+                async(Dispatchers.IO) {
+                    while (true) {
+                        val index = next.getAndIncrement()
+                        if (index >= chunkCount) break
+                        val start = index * chunkSize
+                        val end = minOf(start + chunkSize - 1, total - 1)
+                        downloadChunk(resource, part, start, end, total)
+                        val done = doneBytes.addAndGet(end - start + 1)
+                        if (done - lastReport >= 512 * 1024 || done == total) {
+                            lastReport = done
+                            val percent = (done * 100 / total).toInt().coerceAtMost(99)
+                            updateProgress(
+                                taskId, percent,
+                                "多线程 ${workers} 连接 · ${FileUtils.humanSize(done)}/${FileUtils.humanSize(total)}"
+                            )
+                        }
+                    }
+                }
+            }
+            jobs.awaitAll()
+        }
+
+        if (!part.renameTo(output)) {
+            part.copyTo(output, overwrite = true)
+            part.delete()
+        }
+    }
+
+    /**
+     * 单个分片：严格校验 206 + Content-Range 起止与请求一致 + 实收字节数，
+     * 任一不满足就不落盘、退避重试，避免写出错位文件。
+     */
+    private fun downloadChunk(
+        resource: MediaResource,
+        part: File,
+        start: Long,
+        end: Long,
+        total: Long
+    ) {
+        var lastError: IOException? = null
+        repeat(3) { attempt ->
+            val conn = openConnection(resource)
+            try {
+                conn.setRequestProperty("Range", "bytes=$start-$end")
+                val code = conn.responseCode
+                if (code != 206) throw IOException("分片返回 HTTP $code（源站不支持分片）")
+                val range = conn.getHeaderField("Content-Range")
+                    ?: throw IOException("分片缺少 Content-Range")
+                val parsed = parseContentRange(range)
+                    ?: throw IOException("分片 Content-Range 异常：$range")
+                if (parsed.first != start || parsed.second != end || parsed.third != total) {
+                    throw IOException("分片范围不匹配：$range，期望 $start-$end/$total")
+                }
+                val encoding = conn.getHeaderField("Content-Encoding")
+                if (!encoding.isNullOrBlank() && !encoding.equals("identity", ignoreCase = true)) {
+                    throw IOException("分片被压缩（$encoding），无法按偏移写入")
+                }
+
+                val expected = end - start + 1
+                RandomAccessFile(part, "rw").use { raf ->
+                    raf.seek(start)
+                    conn.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var read = 0L
+                        while (read < expected) {
+                            val count = input.read(buffer, 0, minOf(buffer.size, (expected - read).toInt()))
+                            if (count < 0) break
+                            raf.write(buffer, 0, count)
+                            read += count
+                        }
+                        if (read != expected) throw IOException("分片字节不足：$read/$expected")
+                    }
+                }
+                return
+            } catch (e: IOException) {
+                lastError = e
+            } finally {
+                conn.disconnect()
+            }
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(250L * (attempt + 1))
+                } catch (_: InterruptedException) {
+                    throw IOException("分片下载被中断")
+                }
+            }
+        }
+        throw lastError ?: IOException("分片下载失败")
+    }
+
+    /** source 不支持 Range 或响应被压缩时回退单流 */
+    private suspend fun downloadSingle(resource: MediaResource, taskId: String, output: File) {
         val conn = openConnection(resource)
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IOException("服务器返回 HTTP $code")
-            val contentType = conn.contentType.orEmpty()
-            val redirected = conn.url?.toString() ?: resource.url
-
-            if (contentType.contains("mpegurl", true) ||
-                redirected.substringBefore('?').endsWith(".m3u8", true)
-            ) {
-                return downloadHls(resource.copy(url = redirected), taskId)
-            }
-
-            val ext = FileUtils.extensionFrom(contentType, redirected)
-            val output = File(DownloadStorage.workDir(context), "$taskId.$ext")
             val total = conn.contentLengthLong
             conn.inputStream.use { input ->
                 FileOutputStream(output).use { out ->
@@ -116,20 +289,13 @@ object DownloadEngine {
                         if (read - lastReport >= 400 * 1024) {
                             lastReport = read
                             val percent = if (total > 0) (read * 100 / total).toInt().coerceAtMost(99) else -1
-                            if (percent > 0) updateProgress(taskId, percent, "已下载 ${FileUtils.humanSize(read)}")
+                            if (percent > 0) {
+                                updateProgress(taskId, percent, "单流下载 ${FileUtils.humanSize(read)}")
+                            }
                         }
                     }
                 }
             }
-
-            if ((ext == "ts" || ext == "m2ts") && output.length() > 0) {
-                val mp4 = File(DownloadStorage.workDir(context), "${taskId}_remux.mp4")
-                if (Mp4Remuxer.remuxToMp4(output, mp4)) {
-                    output.delete()
-                    return Result(mp4, "mp4")
-                }
-            }
-            return Result(output, ext)
         } finally {
             conn.disconnect()
         }
@@ -150,8 +316,12 @@ object DownloadEngine {
 
         val work = File(DownloadStorage.workDir(context), "hls_$taskId").apply { mkdirs() }
         val files = urls.mapIndexed { index, _ -> File(work, String.format("%06d.part", index)) }
-        val segmentPermits = Semaphore(6)
+        val segmentPermits = Semaphore(DownloadSettings.connections)
         val finished = AtomicInteger(0)
+
+        BrowserState.updateTask(taskId) {
+            it.copy(detail = "多线程下载：${DownloadSettings.connections} 连接 · ${urls.size} 个分片")
+        }
 
         coroutineScope {
             val jobs = urls.mapIndexed { index, url ->
@@ -230,18 +400,47 @@ object DownloadEngine {
         }
     }
 
+    /** 解析 Content-Range：bytes start-end/total */
+    private fun parseContentRange(value: String?): Triple<Long, Long, Long>? {
+        if (value.isNullOrBlank()) return null
+        val parts = value.removePrefix("bytes ").split("-", "/")
+        if (parts.size != 3) return null
+        return runCatching {
+            Triple(parts[0].trim().toLong(), parts[1].trim().toLong(), parts[2].trim().toLong())
+        }.getOrNull()
+    }
+
+    private fun parseContentRangeTotal(value: String?): Long = parseContentRange(value)?.third ?: -1L
+
+    /**
+     * 打开下载连接：复用嗅探到的请求头 + WebView Cookie，并强制 identity 编码
+     * 避免压缩后字节偏移错位。
+     */
     private fun openConnection(resource: MediaResource, url: String = resource.url): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 20_000
         conn.readTimeout = 40_000
         conn.instanceFollowRedirects = true
-        // 与浏览器保持一致，避免站点因 UA / Referer 不匹配而拒绝下载
-        conn.setRequestProperty("User-Agent", DESKTOP_UA)
-        if (resource.pageUrl.isNotBlank()) {
-            conn.setRequestProperty("Referer", resource.pageUrl)
+
+        val captured = resource.headers + RequestHeaderStore.headersFor(url)
+        captured.forEach { (k, v) ->
+            if (k.isBlank() || v.isBlank()) return@forEach
+            runCatching { conn.setRequestProperty(k, v) }
         }
+
+        conn.setRequestProperty("User-Agent", DESKTOP_UA)
+        val referer = captured.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            ?: resource.pageUrl
+        if (referer.isNotBlank()) conn.setRequestProperty("Referer", referer)
+
+        // 优先 CookieManager（含 HttpOnly），其次 JS 捕获的 document.cookie
+        val cookie = RequestHeaderStore.cookieFor(url)
+            .ifBlank { captured.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty() }
+        if (cookie.isNotBlank()) conn.setRequestProperty("Cookie", cookie)
+
         conn.setRequestProperty("Accept", "*/*")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        conn.setRequestProperty("Accept-Encoding", "identity")
         return conn
     }
 

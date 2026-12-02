@@ -12,6 +12,7 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.moyu.browser.download.SizeProber
 import com.moyu.browser.model.MediaResource
 import com.moyu.browser.state.BrowserState
 import java.util.UUID
@@ -53,20 +54,23 @@ class BrowserController {
 }
 
 /** 把网络层捕获到的媒体地址上报到统一状态 */
-private fun reportNetworkMedia(url: String, pageUrl: String, source: String) {
+private fun reportNetworkMedia(
+    url: String, pageUrl: String, source: String, headers: Map<String, String> = emptyMap()
+) {
     if (!looksLikeMedia(url)) return
+    if (headers.isNotEmpty()) RequestHeaderStore.save(url, headers)
     val title = BrowserState.title.value.ifBlank {
         pageUrl.substringAfterLast('/').take(80)
     }
-    BrowserState.onResourceFound(
-        MediaResource(
-            id = UUID.randomUUID().toString(),
-            url = url,
-            title = title,
-            pageUrl = pageUrl,
-            source = source
-        )
+    val resource = MediaResource(
+        id = UUID.randomUUID().toString(),
+        url = url,
+        title = title,
+        pageUrl = pageUrl,
+        source = source,
+        headers = RequestHeaderStore.headersFor(url)
     )
+    if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
 }
 
 @Composable
@@ -103,18 +107,29 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
         mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
     }
 
-    val bridge = MediaSniffer.Bridge { url, kind, title, pageUrl ->
-        BrowserState.onResourceFound(
-            MediaResource(
+    val bridge = MediaSniffer.Bridge(
+        onFound = { url, kind, title, pageUrl, headers ->
+            val resource = MediaResource(
                 id = UUID.randomUUID().toString(),
                 url = url,
                 title = title.ifBlank { BrowserState.title.value },
                 pageUrl = pageUrl.ifBlank { BrowserState.url.value },
-                source = kind.ifBlank { "页面" }
+                source = kind.ifBlank { "页面" },
+                headers = headers
             )
-        )
-    }
+            if (BrowserState.onResourceFound(resource)) SizeProber.probe(resource)
+        },
+        onHeaders = { url, headers -> RequestHeaderStore.save(url, headers) }
+    )
     webView.addJavascriptInterface(bridge, MediaSniffer.INTERFACE_NAME)
+
+    // 允许第三方 Cookie（CDN/视频站点常跨域鉴权），供下载时复用登录态
+    runCatching {
+        android.webkit.CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(webView, true)
+        }
+    }
 
     webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -146,7 +161,13 @@ private fun createWebView(context: Context, controller: BrowserController): WebV
         /** 网络层兜底：JS 被 CSP 拦截时仍能捕获 m3u8/mp4 等请求 */
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString()
-            if (url != null) reportNetworkMedia(url, view?.url.orEmpty(), "network")
+            if (url != null && request != null) {
+                // 记录页面真实发出的请求头（含自定义鉴权头），供下载复刻。
+                // 不只记录媒体请求：m3u8 分片常是不带扩展名的地址，需要同域头兜底。
+                val captured = request.requestHeaders.mapValues { it.value.orEmpty() }
+                RequestHeaderStore.save(url, captured)
+                reportNetworkMedia(url, view?.url.orEmpty(), "network", captured)
+            }
             return super.shouldInterceptRequest(view, request)
         }
 

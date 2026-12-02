@@ -1,0 +1,83 @@
+package com.moyu.browser.download
+
+import com.moyu.browser.browser.RequestHeaderStore
+import com.moyu.browser.model.MediaResource
+import com.moyu.browser.state.BrowserState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 资源大小探测。参考 CocoCut 的嗅探列表：在发现地址后异步请求响应头，
+ * 依次尝试 HEAD、Range(bytes=0-0)、GET 只读头，取 Content-Range/Content-Length。
+ */
+object SizeProber {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = mutableSetOf<String>()
+
+    fun probe(resource: MediaResource) {
+        if (resource.sizeBytes >= 0) return
+        synchronized(inFlight) {
+            if (!inFlight.add(resource.url)) return
+        }
+        scope.launch {
+            var size = -1L
+            try {
+                size = probeOnce(resource, "HEAD")
+                if (size <= 0) size = probeOnce(resource, "GET_RANGE")
+                if (size <= 0) size = probeOnce(resource, "GET")
+            } catch (_: Exception) {
+            } finally {
+                BrowserState.updateResourceSize(resource.url, size)
+                synchronized(inFlight) { inFlight.remove(resource.url) }
+            }
+        }
+    }
+
+    private fun probeOnce(resource: MediaResource, mode: String): Long {
+        val url = resource.url
+        val conn = URL(url).openConnection() as HttpURLConnection
+        return try {
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 15_000
+            conn.instanceFollowRedirects = true
+
+            val captured = resource.headers + RequestHeaderStore.headersFor(url)
+            captured.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) runCatching { conn.setRequestProperty(k, v) }
+            }
+            conn.setRequestProperty("Referer", captured.entries
+                .firstOrNull { it.key.equals("Referer", true) }?.value
+                ?: resource.pageUrl)
+            conn.setRequestProperty("Cookie", RequestHeaderStore.cookieFor(url)
+                .ifBlank { captured.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty() })
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Accept-Encoding", "identity")
+
+            when (mode) {
+                "HEAD" -> conn.requestMethod = "HEAD"
+                "GET_RANGE" -> conn.setRequestProperty("Range", "bytes=0-0")
+            }
+
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+
+            // Content-Range: bytes 0-0/12345 中的 total 最可靠
+            val range = conn.getHeaderField("Content-Range")
+            if (!range.isNullOrBlank()) {
+                val total = range.substringAfter('/').trim()
+                val parsed = total.toLongOrNull()
+                if (parsed != null && parsed > 0) return parsed
+            }
+            val length = conn.contentLengthLong
+            if (length > 0) length else -1L
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

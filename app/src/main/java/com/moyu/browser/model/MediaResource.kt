@@ -7,6 +7,10 @@ data class MediaResource(
     val title: String,
     val pageUrl: String,
     val source: String,
+    /** 嗅探时捕获的请求头（含 Cookie / Referer / Authorization 等），下载时复用 */
+    val headers: Map<String, String> = emptyMap(),
+    /** 文件大小（字节）。-1=待探测，0=无法获取 */
+    val sizeBytes: Long = -1L,
     val detectedAt: Long = System.currentTimeMillis()
 ) {
     val isHls: Boolean

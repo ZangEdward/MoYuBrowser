@@ -72,10 +72,12 @@ import androidx.core.content.FileProvider
 import com.moyu.browser.browser.BrowserController
 import com.moyu.browser.browser.BrowserView
 import com.moyu.browser.download.DownloadEngine
+import com.moyu.browser.download.DownloadSettings
 import com.moyu.browser.model.DownloadTask
 import com.moyu.browser.model.MediaResource
 import com.moyu.browser.state.BrowserState
 import com.moyu.browser.ui.theme.MoYuBrowserTheme
+import com.moyu.browser.util.FileUtils
 import com.moyu.browser.ui.theme.errorColor
 import com.moyu.browser.ui.theme.successColor
 import java.io.File
@@ -115,6 +117,7 @@ private fun BrowserScreen() {
     var showResources by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showThreadDialog by remember { mutableStateOf(false) }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(url) { address = url }
@@ -195,6 +198,10 @@ private fun BrowserScreen() {
                                 DropdownMenuItem(
                                     text = { Text("下载管理（${tasks.size}）") },
                                     onClick = { menuExpanded = false; showTasks = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("下载线程：${DownloadSettings.connections} 路") },
+                                    onClick = { menuExpanded = false; showThreadDialog = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("清空嗅探记录") },
@@ -280,6 +287,44 @@ private fun BrowserScreen() {
         }
     }
 
+    if (showThreadDialog) {
+        AlertDialog(
+            onDismissRequest = { showThreadDialog = false },
+            title = { Text("下载线程数") },
+            text = {
+                Column {
+                    Text(
+                        "线程越多通常越快，但过多可能被源站限制。直链与 m3u8 分片均使用此设置。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    DownloadSettings.options.forEach { count ->
+                        TextButton(
+                            onClick = {
+                                DownloadSettings.connections = count
+                                showThreadDialog = false
+                                BrowserState.postMessage("下载线程已设为 $count 路")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (count == DownloadSettings.connections) "✓ $count 路（当前）" else "$count 路",
+                                modifier = Modifier.fillMaxWidth(),
+                                color = if (count == DownloadSettings.connections) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showThreadDialog = false }) { Text("关闭") } }
+        )
+    }
+
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
@@ -289,7 +334,8 @@ private fun BrowserScreen() {
                     Text("墨鱼浏览器 · v1.0", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text("默认电脑访问模式，基于系统 Chromium 内核。")
-                    Text("播放视频或音频时自动嗅探资源，可从地址栏下载；m3u8 会合并转封装为 MP4。")
+                    Text("播放视频或音频时自动嗅探资源，显示文件大小，可从地址栏下载；m3u8 会合并转封装为 MP4。")
+                    Text("下载复用浏览器 Cookie 与请求头，支持多线程 Range 分片提速。")
                     Spacer(Modifier.height(6.dp))
                     Text("这是送给小苏的专用浏览器。")
                 }
@@ -323,8 +369,20 @@ private fun ResourceSheet(
                     Column(Modifier.padding(14.dp)) {
                         Text(item.title.ifBlank { "未命名资源" }, fontWeight = FontWeight.SemiBold, maxLines = 2)
                         Spacer(Modifier.height(4.dp))
-                        Text(item.kindLabel, style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.kindLabel, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                when {
+                                    item.sizeBytes > 0 -> FileUtils.humanSize(item.sizeBytes)
+                                    item.sizeBytes == 0L -> "大小未知"
+                                    else -> "探测大小中…"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(item.url, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)

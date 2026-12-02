@@ -47,6 +47,13 @@ object BrowserState {
         return true
     }
 
+    /** 更新嗅探到的资源大小（Range/HEAD 探测结果） */
+    fun updateResourceSize(url: String, sizeBytes: Long) {
+        _resources.value = _resources.value.map {
+            if (it.url == url) it.copy(sizeBytes = sizeBytes) else it
+        }
+    }
+
     fun clearResources() { _resources.value = emptyList() }
     fun removeResource(url: String) {
         _resources.value = _resources.value.filterNot { it.url == url }

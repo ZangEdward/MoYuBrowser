@@ -5,8 +5,8 @@ import android.webkit.JavascriptInterface
 /**
  * 注入到页面里的媒体嗅探器。
  *
- * 通过 hook <video>/<audio> 的 src、load()/play()、XHR open、fetch、
- * setAttribute 与动态插入节点，捕获页面实际播放的媒体地址，
+ * 通过 hook <video>/<audio> 的 src、load()/play()、XHR open/send、fetch、
+ * setAttribute 与动态插入节点，捕获页面实际播放的媒体地址及其请求头，
  * 再通过 JavascriptInterface 回传给 Kotlin 层。
  */
 object MediaSniffer {
@@ -14,12 +14,40 @@ object MediaSniffer {
     const val INTERFACE_NAME = "MoyuSniffer"
 
     class Bridge(
-        private val onFound: (url: String, kind: String, title: String, pageUrl: String) -> Unit
+        private val onFound: (
+            url: String, kind: String, title: String, pageUrl: String,
+            headers: Map<String, String>
+        ) -> Unit,
+        private val onHeaders: (url: String, headers: Map<String, String>) -> Unit = { _, _ -> }
     ) {
         @JavascriptInterface
         fun onFound(url: String?, kind: String?, title: String?, pageUrl: String?) {
+            deliver(url, kind, title, pageUrl, null)
+        }
+
+        /** 带请求头版本（JS 能拿到时优先使用） */
+        @JavascriptInterface
+        fun onFound(
+            url: String?, kind: String?, title: String?, pageUrl: String?, headersJson: String?
+        ) {
+            deliver(url, kind, title, pageUrl, headersJson)
+        }
+
+        private fun deliver(
+            url: String?, kind: String?, title: String?, pageUrl: String?, headersJson: String?
+        ) {
             if (url.isNullOrBlank()) return
-            onFound(url, kind.orEmpty(), title.orEmpty(), pageUrl.orEmpty())
+            val captured = headersJson?.let { RequestHeaderStore.parseHeaders(it) }.orEmpty()
+            if (captured.isNotEmpty()) RequestHeaderStore.save(url, captured)
+            val merged = RequestHeaderStore.headersFor(url) + captured
+            onFound(url, kind.orEmpty(), title.orEmpty(), pageUrl.orEmpty(), merged)
+        }
+
+        /** JS hook 捕获的自定义请求头（Authorization / X-Token 等） */
+        @JavascriptInterface
+        fun onHeaders(url: String?, headersJson: String?) {
+            if (url.isNullOrBlank()) return
+            onHeaders(url, RequestHeaderStore.parseHeaders(headersJson))
         }
     }
 
@@ -32,6 +60,8 @@ object MediaSniffer {
   if (!bridge) return;
 
   var seen = {};
+  var headerMap = {};   // url -> headers
+  var xhrHeaders = [];  // 当前进行中的 XHR 请求头
 
   function toAbs(u){
     try { return new URL(u, location.href).href; } catch(e){ return String(u); }
@@ -47,6 +77,27 @@ object MediaSniffer {
     return false;
   }
 
+  function saveHeaders(u, h){
+    try {
+      if (!u || !h) return;
+      var a = toAbs(u);
+      var old = headerMap[a] || {};
+      for (var k in h) { if (Object.prototype.hasOwnProperty.call(h, k)) old[k] = String(h[k]); }
+      headerMap[a] = old;
+      bridge.onHeaders(a, JSON.stringify(old));
+    } catch(e){}
+  }
+
+  function headersOf(u){
+    try {
+      var a = toAbs(u);
+      var h = headerMap[a] || {};
+      // 附带页面 Cookie，供无法读取 HttpOnly 的站点兜底
+      try { if (document.cookie) h.Cookie = document.cookie; } catch(e){}
+      return h;
+    } catch(e){ return {}; }
+  }
+
   function report(u, kind){
     try {
       if (!u) return;
@@ -56,7 +107,9 @@ object MediaSniffer {
       if (!isMedia(a)) return;
       seen[a] = 1;
       var t = document.title || '';
-      bridge.onFound(a, kind || '', t.substring(0, 120), location.href);
+      var hs = JSON.stringify(headersOf(a));
+      try { bridge.onFound(a, kind || '', t.substring(0, 120), location.href, hs); }
+      catch(e){ bridge.onFound(a, kind || '', t.substring(0, 120), location.href); }
     } catch(e){}
   }
 
@@ -119,23 +172,64 @@ object MediaSniffer {
     };
   } catch(e){}
 
-  /* 5. XHR：hls.js / dplayer 等通过 XHR 拉取 m3u8 与分片 */
+  /* 5. XHR：hls.js / dplayer 等通过 XHR 拉取 m3u8 与分片，同时记录 setRequestHeader */
   try {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url){
-      try { if (url) report(url, 'xhr'); } catch(e){}
+      try {
+        if (url) {
+          report(url, 'xhr');
+          this.__moyuUrl = url;
+          this.__moyuHeaders = {};
+        }
+      } catch(e){}
       return origOpen.apply(this, arguments);
+    };
+    var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader = function(k, v){
+      try {
+        if (this.__moyuHeaders) this.__moyuHeaders[k] = String(v);
+      } catch(e){}
+      return origSetHeader.apply(this, arguments);
+    };
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function(){
+      try {
+        if (this.__moyuUrl && this.__moyuHeaders && Object.keys(this.__moyuHeaders).length) {
+          saveHeaders(this.__moyuUrl, this.__moyuHeaders);
+          xhrHeaders.push({url: this.__moyuUrl, headers: this.__moyuHeaders});
+          if (xhrHeaders.length > 60) xhrHeaders.shift();
+        }
+      } catch(e){}
+      return origSend.apply(this, arguments);
     };
   } catch(e){}
 
-  /* 6. fetch */
+  /* 6. fetch：记录 init.headers，兼容 Headers / 数组 / 普通对象 */
   try {
     if (window.fetch) {
       var origFetch = window.fetch;
       window.fetch = function(input, init){
         try {
           var u = (typeof input === 'string') ? input : (input && input.url);
-          if (u) report(u, 'fetch');
+          if (u) {
+            report(u, 'fetch');
+            var h = {};
+            var raw = init && init.headers;
+            if (raw) {
+              if (typeof raw.forEach === 'function') {
+                raw.forEach(function(v, k){ h[k] = String(v); });
+              } else if (Array.isArray(raw)) {
+                for (var j = 0; j < raw.length; j++) h[raw[j][0]] = String(raw[j][1]);
+              } else {
+                for (var k2 in raw) { if (Object.prototype.hasOwnProperty.call(raw, k2)) h[k2] = String(raw[k2]); }
+              }
+            }
+            if (init && init.credentials === 'include') {
+              try { if (document.cookie) h.Cookie = document.cookie; } catch(e){}
+            }
+            if (Object.keys(h).length) saveHeaders(u, h);
+          }
         } catch(e){}
         return origFetch.apply(this, arguments);
       };
